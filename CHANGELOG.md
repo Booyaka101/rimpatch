@@ -3,6 +3,25 @@
 All notable changes to rimpatch are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.2.0 - 2026-12-20
+
+### Added
+
+- `--export-priors <json>` on `rimpatch check` emitting a `schema_version: 1` def-owner
+  and patch-target graph (`mods`, `def_owners`, `def_patchers`, `finding_counts`,
+  `duplicate_defs`, `suspect_package_ids`) matching `rimbisect --priors`.
+- Declarative static operation summaries (`FRAMEWORK_OPERATIONS`) and safe handlers for
+  common Combat Extended and Vanilla Expanded Framework patch operations (including
+  `CombatExtended.PatchOperationMakeGunCECompatible`,
+  `CombatExtended.PatchOperationAddModExtension`, `CombatExtended.PatchOperationFindMod`,
+  `CombatExtended.PatchOperationPatchedBy`, and `PatchOperationAddOrReplace` /
+  `VFECore.*` / `VEF.*` variants), keeping unsupported custom assembly operations in
+  `unknown_classes`.
+- High-confidence bijective rename `PatchOperationSequence` fix synthesis
+  (`synthesize_rename_fixes` / `--synthesize-fixes <path>` / `synthesizedFixes` in JSON
+  output), gated by re-running each synthesized patch against a deep copy of the Def tree
+  so only verified patches (`effective_ok`, `worker_ok`, `matched > 0`) are emitted.
+
 ## 1.1.0 - 2026-08-24
 
 ### Fixed
