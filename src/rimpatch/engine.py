@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from lxml import etree
 
 from .defs import DefDatabase, load_defs, xml_files
-from .diagnose import Diagnosis, diagnose
-from .discover import LoadOrder, Mod
+from .diagnose import Diagnosis, SynthesizedFix, diagnose, synthesize_rename_fixes
+from .discover import OFFICIAL_ORDER, LoadOrder, Mod
+from .errors import RimpatchError
 from .operations import (
     Context,
     Operation,
@@ -23,6 +26,7 @@ from .xmlutil import (
     apply_may_require,
     child_elements,
     display_path,
+    normalise_package_id,
     parse_failure,
     parse_file,
 )
@@ -44,6 +48,7 @@ class Finding:
     xpath: str = ""
     chain: str = ""
     diagnosis: Diagnosis | None = None
+    suggested_fix: SynthesizedFix | None = None
     skipped: tuple[tuple[str, int], ...] = ()
     suppressed_by: str = ""
     related: tuple[str, ...] = ()
@@ -68,6 +73,12 @@ class Report:
     stale_baseline: int = 0
     vanilla_loaded: bool = True
     elapsed: float = 0.0
+    game_version: str = ""
+    def_owners: dict[str, list[str]] = field(default_factory=dict)
+    def_patchers: dict[str, list[str]] = field(default_factory=dict)
+    duplicate_defs: list[dict[str, object]] = field(default_factory=list)
+    official_mods: frozenset[str] = field(default_factory=frozenset)
+    synthesized_fixes: list[SynthesizedFix] = field(default_factory=list)
 
     @property
     def files_with_findings(self) -> int:
@@ -76,6 +87,9 @@ class Report:
     @property
     def ok(self) -> bool:
         return not self.findings
+
+    def to_priors(self) -> dict[str, object]:
+        return build_priors(self)
 
 
 def _skipped_pairs(operations) -> tuple[tuple[str, int], ...]:
@@ -94,6 +108,27 @@ def check(
     active = order.active_ids
     database = load_defs(order.mods, active, version)
 
+    def_owners_sets: dict[str, set[str]] = defaultdict(set)
+    for source in database.sources.values():
+        if source.def_name:
+            def_owners_sets[source.def_name].add(source.mod.key)
+
+    official_ids = frozenset(mod.key for mod in order.mods if mod.official) | frozenset(
+        OFFICIAL_ORDER
+    )
+    duplicate_defs = [
+        {
+            "def_type": duplicate.def_type,
+            "def_name": duplicate.def_name,
+            "owners": sorted({source.mod.key for source in duplicate.sources}),
+        }
+        for duplicate in database.duplicates()
+        if not all(
+            source.mod.official or source.mod.key in OFFICIAL_ORDER
+            for source in duplicate.sources
+        )
+    ]
+
     report = Report(
         def_files=database.files_read,
         defs_loaded=database.def_count,
@@ -102,6 +137,10 @@ def check(
         missing_mods=list(order.missing),
         vanilla_loaded=any(mod.official for mod in order.mods),
         starved_mods=sorted({package_id for package_id, _ in order.unsatisfied}),
+        game_version=version,
+        def_owners={name: sorted(owners) for name, owners in sorted(def_owners_sets.items())},
+        duplicate_defs=duplicate_defs,
+        official_mods=official_ids,
     )
 
     for mod, failure in database.parse_errors:
@@ -124,13 +163,27 @@ def check(
         active_names=frozenset(mod.name.strip().lower() for mod in order.mods),
     )
 
+    failed_ops: list[tuple[Finding, Operation]] = []
     for mod in order.mods:
+        ctx.current_mod = mod.key
         folders = mod.content_folders(active, version)
         for _, path in xml_files(folders, "Patches"):
             report.patch_files += 1
-            _check_patch_file(path, mod, ctx, database, report, strict=strict)
+            _check_patch_file(
+                path, mod, ctx, database, report, failed_ops, strict=strict
+            )
+    ctx.current_mod = ""
 
+    report.def_patchers = {
+        name: sorted(patchers) for name, patchers in sorted(ctx.def_patchers.items())
+    }
     report.operations_evaluated = ctx.evaluated
+
+    if failed_ops:
+        for finding, fix in synthesize_rename_fixes(failed_ops, ctx, database):
+            finding.suggested_fix = fix
+            report.synthesized_fixes.append(fix)
+
     if warnings:
         _add_warnings(order, database, report)
     report.elapsed = time.perf_counter() - started
@@ -143,6 +196,7 @@ def _check_patch_file(
     ctx: Context,
     database: DefDatabase,
     report: Report,
+    failed_ops: list[tuple[Finding, Operation]],
     *,
     strict: bool,
 ) -> None:
@@ -202,7 +256,7 @@ def _check_patch_file(
         operation = parse_operation(node, path, rel_path)
         report.operations_checked += 1
         outcome = operation.apply(ctx)
-        _record(operation, outcome, mod, ctx, database, report, strict=strict)
+        _record(operation, outcome, mod, ctx, database, report, failed_ops, strict=strict)
 
 
 def _record(
@@ -212,6 +266,7 @@ def _record(
     ctx: Context,
     database: DefDatabase,
     report: Report,
+    failed_ops: list[tuple[Finding, Operation]],
     *,
     strict: bool,
 ) -> None:
@@ -232,7 +287,10 @@ def _record(
     if operation.success is Success.NEVER and not strict:
         return
 
-    report.findings.append(_finding(operation, failing, outcome, mod, ctx, database))
+    finding = _finding(operation, failing, outcome, mod, ctx, database)
+    report.findings.append(finding)
+    if finding.kind == "no-match":
+        failed_ops.append((finding, failing))
 
 
 def _scan_tree(operation: Operation, mod: Mod, report: Report) -> None:
@@ -380,4 +438,87 @@ def _add_warnings(order: LoadOrder, database: DefDatabase, report: Report) -> No
         )
 
 
-__all__ = ["Finding", "Report", "check", "ERROR", "WARNING"]
+def build_priors(report: Report) -> dict[str, object]:
+    """Build the schema_version=1 priors payload for rimbisect --priors."""
+    finding_counts_raw: dict[str, int] = {}
+    for finding in report.findings:
+        if finding.severity != ERROR:
+            continue
+        pid = normalise_package_id(finding.mod)
+        if pid:
+            finding_counts_raw[pid] = finding_counts_raw.get(pid, 0) + 1
+    finding_counts = {
+        pid: finding_counts_raw[pid]
+        for pid in sorted(finding_counts_raw)
+        if finding_counts_raw[pid] > 0
+    }
+
+    duplicate_involvement: dict[str, int] = {}
+    for entry in report.duplicate_defs:
+        owners = entry.get("owners", ())
+        if isinstance(owners, list):
+            for owner in owners:
+                pid = normalise_package_id(str(owner))
+                if pid:
+                    duplicate_involvement[pid] = duplicate_involvement.get(pid, 0) + 1
+
+    patched_def_counts: dict[str, int] = {}
+    for patchers in report.def_patchers.values():
+        for pid in patchers:
+            key = normalise_package_id(pid)
+            if key:
+                patched_def_counts[key] = patched_def_counts.get(key, 0) + 1
+
+    official_ids = set(report.official_mods) | set(OFFICIAL_ORDER)
+    suspect_candidates = (
+        set(finding_counts) | set(duplicate_involvement) | set(patched_def_counts)
+    ) - official_ids
+    suspect_package_ids = sorted(
+        suspect_candidates,
+        key=lambda pid: (
+            -finding_counts.get(pid, 0),
+            -duplicate_involvement.get(pid, 0),
+            -patched_def_counts.get(pid, 0),
+            pid,
+        ),
+    )
+
+    return {
+        "schema_version": 1,
+        "producer": "rimpatch",
+        "game_version": report.game_version,
+        "mods": [normalise_package_id(pid) for pid in report.mods],
+        "def_owners": {
+            def_name: sorted({normalise_package_id(pid) for pid in owners})
+            for def_name, owners in sorted(report.def_owners.items())
+        },
+        "def_patchers": {
+            def_name: sorted({normalise_package_id(pid) for pid in patchers})
+            for def_name, patchers in sorted(report.def_patchers.items())
+        },
+        "finding_counts": finding_counts,
+        "duplicate_defs": list(report.duplicate_defs),
+        "suspect_package_ids": suspect_package_ids,
+    }
+
+
+def write_priors(path: Path, report: Report) -> dict[str, object]:
+    """Write the schema_version=1 priors JSON file for rimbisect."""
+    payload = build_priors(report)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise RimpatchError(f"could not write priors {path}: {exc}") from exc
+    return payload
+
+
+__all__ = [
+    "ERROR",
+    "WARNING",
+    "Finding",
+    "Report",
+    "build_priors",
+    "check",
+    "write_priors",
+]

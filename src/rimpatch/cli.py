@@ -9,6 +9,7 @@ import click
 
 from . import __version__, locate
 from . import baseline as baselines
+from .diagnose import write_synthesized_fixes
 from .discover import (
     LoadOrder,
     Mod,
@@ -24,6 +25,7 @@ from .discover import (
     game_version as resolve_game_version,
 )
 from .engine import check as run_check
+from .engine import write_priors
 from .errors import RimpatchError
 from .report import FORMATS, render, wants_color
 
@@ -219,6 +221,18 @@ def _build_load_order(
     default=None,
     help="Write the current findings to this file and exit 0.",
 )
+@click.option(
+    "--export-priors",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write def ownership, patcher, and suspect priors JSON for rimbisect.",
+)
+@click.option(
+    "--synthesize-fixes",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write verified PatchOperationSequence rename fixes to this XML or JSON file.",
+)
 def check(
     game: Path | None,
     no_game: bool,
@@ -233,6 +247,8 @@ def check(
     exit_zero: bool,
     baseline: Path | None,
     write_baseline: Path | None,
+    export_priors: Path | None,
+    synthesize_fixes: Path | None,
 ) -> None:
     """Run every PatchOperation against the assembled Def tree and report what misses."""
     try:
@@ -242,6 +258,10 @@ def check(
         report = run_check(order, version, strict=strict, warnings=not no_warnings)
 
         if write_baseline is not None:
+            if export_priors is not None:
+                write_priors(export_priors, report)
+            if synthesize_fixes is not None:
+                write_synthesized_fixes(synthesize_fixes, report.synthesized_fixes)
             written = baselines.write(write_baseline, report.findings)
             for note in notes:
                 click.echo(f"rimpatch: note: {note}", err=True)
@@ -256,6 +276,16 @@ def check(
             report.findings, report.baselined, report.stale_baseline = baselines.apply(
                 report.findings, known
             )
+            report.synthesized_fixes = [
+                finding.suggested_fix
+                for finding in report.findings
+                if finding.suggested_fix is not None
+            ]
+
+        if export_priors is not None:
+            write_priors(export_priors, report)
+        if synthesize_fixes is not None:
+            write_synthesized_fixes(synthesize_fixes, report.synthesized_fixes)
     except RimpatchError as exc:
         click.echo(f"rimpatch: {exc}", err=True)
         raise SystemExit(EXIT_ERROR) from exc
