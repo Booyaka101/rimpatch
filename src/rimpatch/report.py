@@ -196,6 +196,8 @@ def _finding_json(finding: Finding) -> dict:
             "explanation": finding.diagnosis.explanation,
             "suggestions": list(finding.diagnosis.suggestions),
         }
+    if finding.suggested_fix is not None:
+        payload["synthesizedFix"] = finding.suggested_fix.to_dict()
     if finding.skipped:
         payload["skipped"] = [
             {"class": name, "line": line} for name, line in finding.skipped
@@ -213,6 +215,7 @@ def _json(report: Report, *, show_warnings: bool) -> str:
         "warnings": (
             [_finding_json(warning) for warning in report.warnings] if show_warnings else []
         ),
+        "synthesizedFixes": [fix.to_dict() for fix in report.synthesized_fixes],
         "summary": {
             "findings": len(report.findings),
             "filesWithFindings": report.files_with_findings,

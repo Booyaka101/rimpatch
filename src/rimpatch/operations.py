@@ -8,6 +8,7 @@ aborts at the first child whose *reported* result is failure.
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 from lxml import etree
 
 from .xmlutil import child_elements, text_of
+
+_XPATH_DEFNAME_RE = re.compile(r"""\bdefName\s*=\s*(['"])([^'"]+)\1""")
 
 
 class Success(Enum):
@@ -117,6 +120,9 @@ class Context:
     active_names: frozenset[str] = frozenset()
     _cache: dict[str, etree.XPath] = field(default_factory=dict, repr=False)
     evaluated: int = 0
+    current_mod: str = ""
+    def_patchers: dict[str, set[str]] = field(default_factory=dict, repr=False)
+    matched_defs_by_mod: dict[str, set[str]] = field(default_factory=dict, repr=False)
 
     def select(self, expression: str) -> list:
         compiled = self._cache.get(expression)
@@ -133,6 +139,42 @@ class Context:
         if isinstance(result, list):
             return result
         return [result] if result else []
+
+    def record_def_name(self, def_name: str, *, matched: bool = False) -> None:
+        if not self.current_mod or not def_name:
+            return
+        self.def_patchers.setdefault(def_name, set()).add(self.current_mod)
+        if matched:
+            self.matched_defs_by_mod.setdefault(self.current_mod, set()).add(def_name)
+
+    def record_matched_nodes(self, nodes: list) -> None:
+        if not self.current_mod or not nodes:
+            return
+        root = self.tree.getroot()
+        for node in nodes:
+            if not isinstance(node, etree._Element):
+                continue
+            current: etree._Element | None = node
+            while current is not None:
+                parent = current.getparent()
+                if parent is root:
+                    def_name = text_of(current.find("defName"))
+                    if def_name:
+                        self.record_def_name(def_name, matched=True)
+                    break
+                current = parent
+
+    def record_xpath_def_names(self, expression: str) -> None:
+        if not self.current_mod or not expression:
+            return
+        for match in _XPATH_DEFNAME_RE.finditer(expression):
+            def_name = match.group(2).strip()
+            if def_name:
+                self.record_def_name(def_name, matched=False)
+
+    def record_patch_target(self, expression: str, nodes: list) -> None:
+        self.record_xpath_def_names(expression)
+        self.record_matched_nodes(nodes)
 
 
 @dataclass
@@ -194,6 +236,11 @@ class PathedOperation(Operation):
             raise BadXPath("", "operation has no <xpath>")
         return ctx.select(self.xpath)
 
+    def _select_and_track(self, ctx: Context) -> list:
+        nodes = self._select(ctx)
+        ctx.record_patch_target(self.xpath, nodes)
+        return nodes
+
     def _no_match(self, matched: int = 0) -> Outcome:
         return Outcome(worker_ok=False, effective_ok=False, matched=matched, reason="matched 0 nodes")
 
@@ -205,9 +252,21 @@ def _value_children(element: etree._Element) -> list[etree._Element]:
     return child_elements(value)
 
 
+def _upsert_children(target: etree._Element, children: list[etree._Element]) -> None:
+    for child in children:
+        existing = target.find(child.tag)
+        clone = copy.deepcopy(child)
+        if existing is not None:
+            position = target.index(existing)
+            target.insert(position, clone)
+            target.remove(existing)
+        else:
+            target.append(clone)
+
+
 class OpAdd(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         payload = _value_children(self.element)
@@ -226,7 +285,7 @@ class OpAdd(PathedOperation):
 
 class OpInsert(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         payload = _value_children(self.element)
@@ -243,7 +302,7 @@ class OpInsert(PathedOperation):
 
 class OpRemove(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         for node in nodes:
@@ -255,7 +314,7 @@ class OpRemove(PathedOperation):
 
 class OpReplace(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         payload = _value_children(self.element)
@@ -267,6 +326,20 @@ class OpReplace(PathedOperation):
             for offset, child in enumerate(payload):
                 parent.insert(position + offset, copy.deepcopy(child))
             parent.remove(node)
+        return Outcome(worker_ok=True, effective_ok=True, matched=len(nodes))
+
+
+class OpAddOrReplace(PathedOperation):
+    """Upsert child elements at xpath: replace matching direct child tag or append."""
+
+    def _worker(self, ctx: Context) -> Outcome:
+        nodes = self._select_and_track(ctx)
+        if not nodes:
+            return self._no_match()
+        payload = _value_children(self.element)
+        for node in nodes:
+            if isinstance(node, etree._Element):
+                _upsert_children(node, payload)
         return Outcome(worker_ok=True, effective_ok=True, matched=len(nodes))
 
 
@@ -283,7 +356,7 @@ class _AttributeOperation(PathedOperation):
 
 class OpAttributeAdd(_AttributeOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         name = self.attribute
@@ -305,7 +378,7 @@ class OpAttributeAdd(_AttributeOperation):
 
 class OpAttributeSet(_AttributeOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         for node in nodes:
@@ -316,7 +389,7 @@ class OpAttributeSet(_AttributeOperation):
 
 class OpAttributeRemove(_AttributeOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         name = self.attribute
@@ -337,7 +410,7 @@ class OpAttributeRemove(_AttributeOperation):
 
 class OpAddModExtension(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         payload = _value_children(self.element)
@@ -354,7 +427,7 @@ class OpAddModExtension(PathedOperation):
 
 class OpSetName(PathedOperation):
     def _worker(self, ctx: Context) -> Outcome:
-        nodes = self._select(ctx)
+        nodes = self._select_and_track(ctx)
         if not nodes:
             return self._no_match()
         new_name = text_of(self.element.find("name"))
@@ -369,6 +442,75 @@ class OpSetName(PathedOperation):
         for node in nodes:
             if isinstance(node, etree._Element):
                 node.tag = new_name
+        return Outcome(worker_ok=True, effective_ok=True, matched=len(nodes))
+
+
+class OpMakeGunCECompatible(PathedOperation):
+    """Combat Extended weapon patcher targeting a ThingDef by <defName> or <xpath>."""
+
+    target_def_name: str = ""
+
+    def _worker(self, ctx: Context) -> Outcome:
+        nodes = self._select_and_track(ctx)
+        if self.target_def_name:
+            ctx.record_def_name(self.target_def_name, matched=bool(nodes))
+        if not nodes:
+            return self._no_match()
+
+        stat_bases = self.element.find("statBases")
+        cost_list = self.element.find("costList")
+        properties = self.element.find("Properties")
+        ammo_user = self.element.find("AmmoUser")
+        fire_modes = self.element.find("FireModes")
+        weapon_tags = self.element.find("weaponTags")
+
+        for node in nodes:
+            if not isinstance(node, etree._Element):
+                continue
+            if stat_bases is not None:
+                holder = node.find("statBases")
+                if holder is None:
+                    holder = etree.SubElement(node, "statBases")
+                _upsert_children(holder, child_elements(stat_bases))
+            if cost_list is not None:
+                holder = node.find("costList")
+                if holder is None:
+                    holder = etree.SubElement(node, "costList")
+                _upsert_children(holder, child_elements(cost_list))
+            if properties is not None:
+                verbs = node.find("verbs")
+                if verbs is None:
+                    verbs = etree.SubElement(node, "verbs")
+                else:
+                    verbs.clear()
+                verb_item = etree.SubElement(verbs, "li", Class="CombatExtended.VerbPropertiesCE")
+                for child in child_elements(properties):
+                    verb_item.append(copy.deepcopy(child))
+            if ammo_user is not None:
+                comps = node.find("comps")
+                if comps is None:
+                    comps = etree.SubElement(node, "comps")
+                comp_item = etree.SubElement(
+                    comps, "li", Class="CombatExtended.CompProperties_AmmoUser"
+                )
+                for child in child_elements(ammo_user):
+                    comp_item.append(copy.deepcopy(child))
+            if fire_modes is not None:
+                comps = node.find("comps")
+                if comps is None:
+                    comps = etree.SubElement(node, "comps")
+                comp_item = etree.SubElement(
+                    comps, "li", Class="CombatExtended.CompProperties_FireModes"
+                )
+                for child in child_elements(fire_modes):
+                    comp_item.append(copy.deepcopy(child))
+            if weapon_tags is not None:
+                tags = node.find("weaponTags")
+                if tags is None:
+                    tags = etree.SubElement(node, "weaponTags")
+                for child in child_elements(weapon_tags):
+                    tags.append(copy.deepcopy(child))
+
         return Outcome(worker_ok=True, effective_ok=True, matched=len(nodes))
 
 
@@ -451,6 +593,25 @@ class OpFindMod(_BranchingOperation):
         return wanted in ctx.active_names or wanted in ctx.active_ids
 
 
+class OpFindModAll(OpFindMod):
+    """Runs <match> only when all named mods are active, else <nomatch>."""
+
+    def _worker(self, ctx: Context) -> Outcome:
+        if self.mods and all(self._is_active(ctx, name) for name in self.mods):
+            return self._run_branch(ctx, self.match, "all named mods are active, ran <match>")
+        return self._run_branch(ctx, self.nomatch, "not all named mods are active")
+
+
+class OpPatchedBy(OpFindMod):
+    """Combat Extended mod-presence declaration / conditional branch (<modName> or <mods>)."""
+
+    def _worker(self, ctx: Context) -> Outcome:
+        found = [name for name in self.mods if self._is_active(ctx, name)]
+        if found:
+            return self._run_branch(ctx, self.match, f"{found[0]} is active, ran <match>")
+        return self._run_branch(ctx, self.nomatch, "none of the named mods are active")
+
+
 class OpUnknown(Operation):
     """A Class rimpatch cannot evaluate."""
 
@@ -488,6 +649,16 @@ class OpBroken(Operation):
         )
 
 
+@dataclass(frozen=True)
+class FrameworkOperationSpec:
+    """Declarative summary of a statically handled framework PatchOperation."""
+
+    class_name: str
+    framework: str
+    summary: str
+    factory: type[Operation]
+
+
 BUILTIN: dict[str, type[Operation]] = {
     "PatchOperationAdd": OpAdd,
     "PatchOperationInsert": OpInsert,
@@ -503,6 +674,207 @@ BUILTIN: dict[str, type[Operation]] = {
     "PatchOperationConditional": OpConditional,
     "PatchOperationFindMod": OpFindMod,
 }
+
+_FRAMEWORK_SPECS: tuple[FrameworkOperationSpec, ...] = (
+    # Combat Extended
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationMakeGunCECompatible",
+        "Combat Extended",
+        "Validates target ThingDef (<defName> or <xpath>) and upserts CE weapon stats/verbs/comps",
+        OpMakeGunCECompatible,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationAddModExtension",
+        "Combat Extended",
+        "Appends modExtensions children at xpath, creating <modExtensions> when absent",
+        OpAddModExtension,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationFindMod",
+        "Combat Extended",
+        "Branches to <match> when any listed mod is active, else <nomatch>",
+        OpFindMod,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationPatchedBy",
+        "Combat Extended",
+        "Records mod compatibility marker or branches on <modName>/<mods> presence",
+        OpPatchedBy,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationAddOrReplace",
+        "Combat Extended",
+        "Upserts child elements at xpath by replacing matching tags or appending",
+        OpAddOrReplace,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationAdd",
+        "Combat Extended",
+        "Adds child elements at xpath",
+        OpAdd,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationReplace",
+        "Combat Extended",
+        "Replaces matched nodes at xpath",
+        OpReplace,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationRemove",
+        "Combat Extended",
+        "Removes matched nodes at xpath",
+        OpRemove,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationConditional",
+        "Combat Extended",
+        "Branches to <match> when xpath selects nodes, else <nomatch>",
+        OpConditional,
+    ),
+    FrameworkOperationSpec(
+        "CombatExtended.PatchOperationSequence",
+        "Combat Extended",
+        "Runs child operations in order and aborts on first failure",
+        OpSequence,
+    ),
+    # Vanilla Expanded Framework (VEF / VFECore) & community upsert aliases
+    FrameworkOperationSpec(
+        "PatchOperationAddOrReplace",
+        "Community",
+        "Upserts child elements at xpath by replacing matching tags or appending",
+        OpAddOrReplace,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationAddOrReplace",
+        "Vanilla Expanded Framework",
+        "Upserts child elements at xpath by replacing matching tags or appending",
+        OpAddOrReplace,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationAddOrReplace",
+        "Vanilla Expanded Framework",
+        "Upserts child elements at xpath by replacing matching tags or appending",
+        OpAddOrReplace,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationFindMod",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when any listed mod is active, else <nomatch>",
+        OpFindMod,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationFindMod",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when any listed mod is active, else <nomatch>",
+        OpFindMod,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationFindModByID",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when any listed packageId is active, else <nomatch>",
+        OpFindMod,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationFindModByID",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when any listed packageId is active, else <nomatch>",
+        OpFindMod,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationFindModAll",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when all listed mods are active, else <nomatch>",
+        OpFindModAll,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationFindModAll",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when all listed mods are active, else <nomatch>",
+        OpFindModAll,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationAddModExtension",
+        "Vanilla Expanded Framework",
+        "Appends modExtensions children at xpath, creating <modExtensions> when absent",
+        OpAddModExtension,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationAddModExtension",
+        "Vanilla Expanded Framework",
+        "Appends modExtensions children at xpath, creating <modExtensions> when absent",
+        OpAddModExtension,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationAdd",
+        "Vanilla Expanded Framework",
+        "Adds child elements at xpath",
+        OpAdd,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationAdd",
+        "Vanilla Expanded Framework",
+        "Adds child elements at xpath",
+        OpAdd,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationReplace",
+        "Vanilla Expanded Framework",
+        "Replaces matched nodes at xpath",
+        OpReplace,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationReplace",
+        "Vanilla Expanded Framework",
+        "Replaces matched nodes at xpath",
+        OpReplace,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationRemove",
+        "Vanilla Expanded Framework",
+        "Removes matched nodes at xpath",
+        OpRemove,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationRemove",
+        "Vanilla Expanded Framework",
+        "Removes matched nodes at xpath",
+        OpRemove,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationConditional",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when xpath selects nodes, else <nomatch>",
+        OpConditional,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationConditional",
+        "Vanilla Expanded Framework",
+        "Branches to <match> when xpath selects nodes, else <nomatch>",
+        OpConditional,
+    ),
+    FrameworkOperationSpec(
+        "VFECore.PatchOperationSequence",
+        "Vanilla Expanded Framework",
+        "Runs child operations in order and aborts on first failure",
+        OpSequence,
+    ),
+    FrameworkOperationSpec(
+        "VEF.PatchOperationSequence",
+        "Vanilla Expanded Framework",
+        "Runs child operations in order and aborts on first failure",
+        OpSequence,
+    ),
+)
+
+FRAMEWORK_OPERATIONS: dict[str, FrameworkOperationSpec] = {
+    spec.class_name: spec for spec in _FRAMEWORK_SPECS
+}
+
+
+def _defname_xpath(def_type: str, def_name: str) -> str:
+    quote = "'" if '"' in def_name else '"'
+    return f"Defs/{def_type}[defName={quote}{def_name}{quote}]"
+
 
 def parse_operation(
     element: etree._Element,
@@ -532,6 +904,10 @@ def parse_operation(
 
     factory = BUILTIN.get(class_name)
     if factory is None:
+        spec = FRAMEWORK_OPERATIONS.get(class_name)
+        if spec is not None:
+            factory = spec.factory
+    if factory is None:
         operation = OpUnknown(**common)
         # A bare PatchOperationXxx that is not one of the game's own is a typo the game
         # also fails to resolve; a namespaced name comes from a mod assembly.
@@ -540,7 +916,18 @@ def parse_operation(
 
     operation = factory(**common)
 
-    if isinstance(operation, PathedOperation):
+    if isinstance(operation, OpMakeGunCECompatible):
+        target_def_name = text_of(element.find("defName"))
+        raw_xpath = text_of(element.find("xpath"))
+        operation.target_def_name = target_def_name
+        operation.xpath = raw_xpath or (
+            _defname_xpath("ThingDef", target_def_name) if target_def_name else ""
+        )
+        if not operation.xpath:
+            broken = OpBroken(**common)
+            broken.problem = f"{class_name} has neither <defName> nor <xpath>"
+            return broken
+    elif isinstance(operation, PathedOperation):
         operation.xpath = text_of(element.find("xpath"))
         if not operation.xpath:
             broken = OpBroken(**common)
@@ -552,7 +939,7 @@ def parse_operation(
         if holder is None:
             # The game hits a null list here and throws; an empty list is silent.
             broken = OpBroken(**common)
-            broken.problem = "PatchOperationSequence has no <operations>"
+            broken.problem = f"{class_name} has no <operations>"
             return broken
         operation.children = [
             parse_operation(child, path, rel_path, operation)
@@ -560,20 +947,31 @@ def parse_operation(
         ]
         if not operation.children:
             operation.advisory = (
-                "PatchOperationSequence has an empty <operations> list, so it does nothing"
+                f"{class_name} has an empty <operations> list, so it does nothing"
             )
 
     if isinstance(operation, _BranchingOperation):
         operation.match = _branch(element, "match", path, rel_path, operation)
         operation.nomatch = _branch(element, "nomatch", path, rel_path, operation)
 
-    if isinstance(operation, OpFindMod):
+    if isinstance(operation, OpPatchedBy):
+        holder = element.find("mods")
+        names = [text_of(item) for item in child_elements(holder)] if holder is not None else []
+        mod_name = text_of(element.find("modName"))
+        if mod_name:
+            names.append(mod_name)
+        operation.mods = tuple(name for name in names if name)
+        if not operation.mods:
+            broken = OpBroken(**common)
+            broken.problem = f"{class_name} has no <modName> or <mods>"
+            return broken
+    elif isinstance(operation, OpFindMod):
         holder = element.find("mods")
         names = [text_of(item) for item in child_elements(holder)] if holder is not None else []
         operation.mods = tuple(name for name in names if name)
         if not operation.mods:
             broken = OpBroken(**common)
-            broken.problem = "PatchOperationFindMod has no <mods>"
+            broken.problem = f"{class_name} has no <mods>"
             return broken
 
     return operation
@@ -604,8 +1002,14 @@ def describe_chain(operation: Operation) -> str:
 
 __all__ = [
     "BUILTIN",
+    "FRAMEWORK_OPERATIONS",
     "BadXPath",
     "Context",
+    "FrameworkOperationSpec",
+    "OpAddOrReplace",
+    "OpFindModAll",
+    "OpMakeGunCECompatible",
+    "OpPatchedBy",
     "Operation",
     "Outcome",
     "PathedOperation",
