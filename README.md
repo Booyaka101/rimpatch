@@ -1,37 +1,60 @@
-# rimpatch
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
+  <img alt="rimpatch: Find RimWorld PatchOperations that no longer resolve, without launching the game." src=".github/assets/banner-dark.svg" width="100%">
+</picture>
 
-[![PyPI](https://img.shields.io/pypi/v/rimpatch)](https://pypi.org/project/rimpatch/)
-[![Python](https://img.shields.io/pypi/pyversions/rimpatch)](https://pypi.org/project/rimpatch/)
-[![CI](https://github.com/Booyaka101/rimpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/Booyaka101/rimpatch/actions/workflows/ci.yml)
-[![License](https://img.shields.io/pypi/l/rimpatch)](LICENSE)
+<p align="center">
+  <a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg"><img alt="Quick Start" src=".github/assets/btn-1-dark.svg" height="34"></picture></a>
+  &nbsp;
+  <a href="https://pypi.org/project/rimpatch/"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg"><img alt="PyPI Package" src=".github/assets/btn-2-dark.svg" height="34"></picture></a>
+  &nbsp;
+  <a href="https://github.com/Booyaka101/rimpatch/releases/tag/v1.2.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg"><img alt="Release v1.2.0" src=".github/assets/btn-3-dark.svg" height="34"></picture></a>
+</p>
 
-Find RimWorld PatchOperations that no longer resolve, without launching the game.
+<p align="center">
+  <a href="https://pypi.org/project/rimpatch/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=c24d2c"></a>
+  <a href="https://pypi.org/project/rimpatch/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=5c5a54"></a>
+  <a href="https://github.com/Booyaka101/rimpatch/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimpatch/ci.yml?branch=main&amp;label=ci&amp;style=flat-square&amp;labelColor=181816"></a>
+  <a href="https://github.com/Booyaka101/rimpatch/actions/workflows/published.yml"><img alt="Published artifacts" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimpatch/published.yml?branch=main&amp;label=published&amp;style=flat-square&amp;labelColor=181816"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/pypi/l/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=5c5a54"></a>
+</p>
 
-RimWorld applies your `Patches/**/*.xml` to the combined Def tree at load time. When a
-def you target gets renamed or moved, your `<Operation>` silently matches nothing and
-the only signal is a line buried in the player's log:
+<p align="center">
+  <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#diagnostics">Diagnostics</a>&nbsp;&middot;&nbsp;<a href="#github-action">GitHub Action</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
+</p>
 
-    Failed to find a node with the given xpath: Defs/ThingDef[defName="Gun_Autopistol"]/statBases
+RimWorld applies your `Patches/**/*.xml` to the combined Def tree at load time. When a def you target gets renamed or moved, your `<Operation>` silently matches nothing and the only signal is a line buried in the player's log:
 
-You find out when a player opens an issue. rimpatch assembles the same Def tree the game
-would assemble, runs every operation against it in load order, and tells you which ones
-match zero nodes, with file, line, mod, class and xpath. No game launch, no C#, no
-bundled game data.
-
-## Install
-
+```text
+Failed to find a node with the given xpath: Defs/ThingDef[defName="Gun_Autopistol"]/statBases
 ```
+
+You find out when a player opens an issue. **rimpatch** assembles the same Def tree the game would assemble, runs every operation against it in load order, and tells you which ones match zero nodes, with file, line, mod, class, and xpath. No game launch, no C#, no bundled game data.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/demo-light.svg">
+  <img alt="rimpatch terminal replay showing clean check and missing Core findings" src=".github/assets/demo-dark.svg" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Quick Start
+
+Install from PyPI (Python 3.11+, pulls in `lxml` and `click`):
+
+```bash
 pip install rimpatch
 ```
 
-Python 3.11+. Pulls in `lxml` and `click`.
+Stand in your mod folder and run it. rimpatch treats the current folder as the mod and finds your RimWorld install on its own, including Steam libraries on other drives:
 
-## Use it
-
-Stand in your mod folder and run it. rimpatch treats the current folder as the mod and
-finds your RimWorld install on its own, including Steam libraries on other drives:
-
-```
+```text
 $ cd MyMod
 $ rimpatch check
 rimpatch: note: checking the current folder as a mod: D:\Mods\MyMod
@@ -39,57 +62,58 @@ rimpatch: note: using the RimWorld install at D:\SteamLibrary\steamapps\common\R
 0 findings (2830 operations checked)
 ```
 
-Vanilla defs are read from that install. rimpatch never ships game data. If detection
-guesses wrong or finds nothing, say where things are:
+Vanilla defs are read from that install. rimpatch never ships game data. If detection guesses wrong or finds nothing, point at the paths directly:
 
-```
+```bash
 rimpatch check --game "C:/Program Files (x86)/Steam/steamapps/common/RimWorld" --mods ./MyMod
 ```
 
 `rimpatch where` prints what it found, and when it finds nothing, every path it tried.
 
-In CI, where the game is not installed, check the checkout against sibling checkouts of
-the mods it declares in `About.xml`:
+In CI, where the game is not installed, check the checkout against sibling checkouts of the mods it declares in `About.xml`:
 
-```
+```bash
 rimpatch check --repo .
 ```
 
-Exit code is 0 when clean, 1 when there are findings, 2 when rimpatch itself could not
-run (bad path, unreadable ModsConfig).
+Exit code is `0` when clean, `1` when there are findings, and `2` when rimpatch itself could not run (bad path, unreadable `ModsConfig.xml`).
 
-### Commands and options
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
 
-| | |
-| --- | --- |
-| `rimpatch check` | Run the operations and report what misses |
-| `rimpatch mods` | Print the resolved load order and each mod's content folders |
-| `rimpatch where` | Show the install and `ModsConfig.xml` it can find |
-| `--game PATH` | RimWorld install root. Found automatically if omitted |
-| `--no-game` | Do not look for an install at all |
-| `--mods PATH` | A mod folder, or a folder of mod folders. Repeatable, order is load order |
-| `--repo PATH` | Check this checkout and resolve its `modDependencies` from sibling folders |
-| `--mods-config PATH` | Take the active list and order from a `ModsConfig.xml`, or `auto` to find it |
-| `--no-auto-order` | Use the order given instead of the mods' declared rules |
-| `--game-version 1.6` | Version used for `LoadFolders` and version subfolders |
-| `--format text\|json\|github` | Output format |
-| `--strict` | Also report operations whose `<success>` mode hides the failure |
-| `--no-warnings` | Hide warnings |
-| `--exit-zero` | Always exit 0 |
-| `--baseline FILE` | Accept the findings recorded in FILE, report only new ones |
-| `--write-baseline FILE` | Record the current findings and exit 0 |
+## Pipeline
 
-Environment: `RIMWORLD_DIR` and `RIMWORLD_CONFIG_DIR` point detection straight at an
-install or a Config folder. `RIMPATCH_NO_AUTODETECT=1` turns detection off entirely, so
-a run cannot depend on what happens to be installed. Set it in CI for reproducibility.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg">
+  <img alt="rimpatch 5-stage static checking pipeline: Discover, Order, Load Defs, Evaluate, Report" src=".github/assets/pipeline-dark.svg" width="100%">
+</picture>
 
-### The worked example
+Which patches resolve depends entirely on what loaded before them. rimpatch mirrors RimWorld's load order rules, applies `LoadFolders.xml` and `MayRequire` gating before running any xpath, skips def inheritance resolution (since RimWorld patches before resolving `ParentName`), and evaluates relative xpaths from the document node just as `XmlDocument.SelectNodes` does.
 
-Combat Extended's `Patches/Core/Stats/Stats.xml` opens with an operation that expects
-Core's `Flammability` StatDef. Run Combat Extended on its own, with no Core, and that
-first operation has nothing to land on:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
 
+## Diagnostics
+
+Combat Extended's `Patches/Core/Stats/Stats.xml` opens with an operation expecting Core's `Flammability` StatDef. Compare running it standalone against running it with RimWorld 1.6 and all five expansions:
+
+```diff
+- $ rimpatch check --mods ./CombatExtended
+- 1401 findings in 96 files (1459 operations checked, 4.3s), 52 operations from mod assemblies not evaluated
++ $ rimpatch check --game "D:/SteamLibrary/steamapps/common/RimWorld" --mods ./CombatExtended
++ 0 findings (2830 operations checked), 68 operations from mod assemblies not evaluated
 ```
+
+Without Core, the first operation stops at `Defs` and reports `deepest match` where the assumption broke:
+
+```text
 $ rimpatch check --mods ./CombatExtended
 Patches/Core/Stats/Stats.xml:6  PatchOperationAdd  matched 0 nodes
   xpath: Defs/StatDef[defName="Flammability"]
@@ -101,27 +125,20 @@ Patches/Core/Stats/Stats.xml:6  PatchOperationAdd  matched 0 nodes
 1401 findings in 96 files (1459 operations checked, 4.3s), 52 operations from mod assemblies not evaluated
 ```
 
-`deepest match` is the point where your assumption stopped being true. Here nothing
-below `Defs` matched, so the StatDef itself is missing. Add the game and the same run is
-clean:
+Add the game and all 2,830 operations in Combat Extended's real `Patches` tree resolve against a real RimWorld 1.6 install with all five expansions:
 
-```
+```text
 $ rimpatch check --game "D:/SteamLibrary/steamapps/common/RimWorld" --mods ./CombatExtended
 0 findings (2830 operations checked), 68 operations from mod assemblies not evaluated
 $ echo $?
 0
 ```
 
-Those 2,830 operations are Combat Extended's real Patches tree against a real RimWorld
-1.6 install with all five expansions, and every one of them resolves.
-
 ### What a real break looks like
 
-From a 242-mod load order on a live install. Alpha Animals renamed a base def, so a
-patch in Rim of Madness - Bones lands nowhere and takes 76 later operations with it,
-because `PatchOperationSequence` stops at the first child that fails:
+From a 242-mod load order on a live install. Alpha Animals renamed a base def, so a patch in Rim of Madness - Bones lands nowhere and takes 76 later operations with it, because `PatchOperationSequence` stops at the first child that fails:
 
-```
+```text
 Patches/BonelessAlphaAnimals.xml:23  PatchOperationAdd  matched 0 nodes
   xpath: /Defs/ThingDef[@Name="AA_PseudoBaseMechanoid"]/statBases
   deepest match: Defs (1 node) - no ThingDef with @Name="AA_PseudoBaseMechanoid" among active mods
@@ -132,7 +149,7 @@ Patches/BonelessAlphaAnimals.xml:23  PatchOperationAdd  matched 0 nodes
 
 When a def looks renamed rather than gone, you get candidates:
 
-```
+```text
 Patches/ButcherRotten.xml:3  PatchOperationReplace  matched 0 nodes
   xpath: Defs/RecipeDef[defName="ButcherCorpseRotten"]/recipeUsers
   deepest match: Defs (1 node) - no RecipeDef with defName="ButcherCorpseRotten" among active mods
@@ -140,10 +157,15 @@ Patches/ButcherRotten.xml:3  PatchOperationReplace  matched 0 nodes
   mod: sihv.rombones
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
 ## GitHub Action
 
-`action.yml` at the repo root installs the package and runs `rimpatch check --format
-github`, so findings land as inline annotations on the changed lines.
+`action.yml` at the repo root installs the package and runs `rimpatch check --format github`, so findings land as inline annotations on the changed lines.
 
 ```yaml
 name: Patches
@@ -166,21 +188,67 @@ jobs:
           repo: .
 ```
 
-Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`,
-`baseline`, `strict`, `warnings`, `fail-on-findings`, `version`, `python-version`.
+Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`, `baseline`, `strict`, `warnings`, `fail-on-findings`, `version`, `python-version`.
 Outputs: `findings` (count) and `report` (path to the JSON report).
 
-Without a RimWorld install on the runner, vanilla defs are absent, so operations
-targeting Core will legitimately report as unresolved. Either check out the mods you
-patch as siblings, or scope the action to a mod that only patches other mods.
+Without a RimWorld install on the runner, vanilla defs are absent, so operations targeting Core will legitimately report as unresolved. Either check out the mods you patch as siblings, or scope the action to a mod that only patches other mods.
 
-## Adopting it on a mod that is already broken
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
 
-A mod with a dozen stale patches would go red the day you add this, and a permanently
-red check gets deleted rather than fixed. Record what is already broken and CI will only
-fail on what you break next:
+## Telemetry
 
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/metrics-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/metrics-light.svg">
+  <img alt="Measured rimpatch telemetry against Combat Extended and RimWorld 1.6" src=".github/assets/metrics-dark.svg" width="100%">
+</picture>
+
+Verified against Combat Extended's real `Patches` tree on RimWorld 1.6 with all five expansions. Expect roughly a second per 50 operations against a 46,000-def tree: a single mod against Core plus expansions takes a few seconds, and a 242-mod load order takes about a minute.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Reference
+
+<details>
+<summary><strong>Commands, options, and environment variables</strong></summary>
+
+| | |
+| --- | --- |
+| `rimpatch check` | Run the operations and report what misses |
+| `rimpatch mods` | Print the resolved load order and each mod's content folders |
+| `rimpatch where` | Show the install and `ModsConfig.xml` it can find |
+| `--game PATH` | RimWorld install root. Found automatically if omitted |
+| `--no-game` | Do not look for an install at all |
+| `--mods PATH` | A mod folder, or a folder of mod folders. Repeatable, order is load order |
+| `--repo PATH` | Check this checkout and resolve its `modDependencies` from sibling folders |
+| `--mods-config PATH` | Take the active list and order from a `ModsConfig.xml`, or `auto` to find it |
+| `--no-auto-order` | Use the order given instead of the mods' declared rules |
+| `--game-version 1.6` | Version used for `LoadFolders` and version subfolders |
+| `--format text\|json\|github` | Output format |
+| `--strict` | Also report operations whose `<success>` mode hides the failure |
+| `--no-warnings` | Hide warnings |
+| `--exit-zero` | Always exit 0 |
+| `--baseline FILE` | Accept the findings recorded in FILE, report only new ones |
+| `--write-baseline FILE` | Record the current findings and exit 0 |
+
+Environment: `RIMWORLD_DIR` and `RIMWORLD_CONFIG_DIR` point detection straight at an install or a Config folder. `RIMPATCH_NO_AUTODETECT=1` turns detection off entirely, so a run cannot depend on what happens to be installed. Set it in CI for reproducibility.
+
+</details>
+
+<details>
+<summary><strong>Adopting it on a mod that is already broken (baselines)</strong></summary>
+
+A mod with a dozen stale patches would go red the day you add this, and a permanently red check gets deleted rather than fixed. Record what is already broken and CI will only fail on what you break next:
+
+```text
 $ rimpatch check --write-baseline rimpatch-baseline.json
 wrote 12 finding(s) to rimpatch-baseline.json. Commit it, then pass --baseline to report only what is new.
 
@@ -190,7 +258,7 @@ $ rimpatch check --baseline rimpatch-baseline.json
 
 Commit the file. From then on a new break comes through on its own:
 
-```
+```text
 $ rimpatch check --baseline rimpatch-baseline.json
 Patches/Guns.xml:14  PatchOperationAdd  matched 0 nodes
   xpath: Defs/ThingDef[defName="Gun_Autopistol"]/statBases
@@ -198,38 +266,27 @@ Patches/Guns.xml:14  PatchOperationAdd  matched 0 nodes
 1 finding in 1 file (413 operations checked, 0.4s), 12 accepted by the baseline
 ```
 
-Fix one and rimpatch tells you the entry is dead: `2 baseline entries no longer needed`.
-Regenerate with `--write-baseline` to clear them. Entries are matched on mod, file,
-class and xpath but deliberately **not** on line number, so adding a comment above an
-operation does not silently un-baseline everything below it.
+Fix one and rimpatch tells you the entry is dead: `2 baseline entries no longer needed`. Regenerate with `--write-baseline` to clear them. Entries are matched on mod, file, class, and xpath, and deliberately **not** on line number, so adding a comment above an operation does not silently un-baseline everything below it.
 
-The action takes the same file via the `baseline` input.
+The GitHub Action takes the same file via the `baseline` input.
 
-## Getting the load order right
+</details>
 
-Which patches can resolve depends entirely on what loaded before them, so rimpatch takes
-load order seriously.
+<details>
+<summary><strong>Getting the load order right</strong></summary>
 
-- `--mods-config auto` is the exact answer: the active list and order the game itself
-  will use, found for you. Pass a path instead if you keep it somewhere unusual.
-  `rimpatch where` shows which one it picked.
-- Otherwise official content loads first, then your mods are ordered by what they
-  declare: `modDependencies`, `loadAfter`, `loadBefore` and the `force*` variants.
-  Anything the mods do not constrain keeps the order you gave. `--no-auto-order` turns
-  this off and uses your order verbatim.
-- Mods you pass that are not in the `ModsConfig.xml` you gave are still checked, and are
-  still ordered by those declared rules. They are listed in a note so it is clear they
-  are not part of the active list.
-- If a mod declares a `modDependencies` entry that is not loaded at all, and that mod has
-  operations matching nothing, rimpatch says so. Those findings usually say more about
-  the load order than about the mod.
-- `rimpatch mods ...` prints the resolved order and each mod's content folders, which is
-  the fastest way to see why something did or did not load.
+- `--mods-config auto` is the exact answer: the active list and order the game itself will use, found for you. Pass a path instead if you keep it somewhere unusual. `rimpatch where` shows which one it picked.
+- Otherwise official content loads first, then your mods are ordered by what they declare: `modDependencies`, `loadAfter`, `loadBefore`, and the `force*` variants. Anything the mods do not constrain keeps the order you gave. `--no-auto-order` turns this off and uses your order verbatim.
+- Mods you pass that are not in the `ModsConfig.xml` you gave are still checked, and are still ordered by those declared rules. They are listed in a note so it is clear they are not part of the active list.
+- If a mod declares a `modDependencies` entry that is not loaded at all, and that mod has operations matching nothing, rimpatch says so. Those findings usually say more about the load order than about the mod.
+- `rimpatch mods ...` prints the resolved order and each mod's content folders, which is the fastest way to see why something did or did not load.
 
-## What it models
+</details>
 
-Every one of these is a place a naive checker would invent failures that the game never
-reports:
+<details>
+<summary><strong>What rimpatch models (12 built-in operations + FindMod)</strong></summary>
+
+Every one of these is a place a naive checker would invent failures that the game never reports:
 
 | Behaviour | What rimpatch does |
 | --- | --- |
@@ -244,73 +301,58 @@ reports:
 | Def inheritance | Not resolved, because the game applies patches *before* resolving `ParentName`. A patch cannot see an inherited field, and rimpatch cannot either |
 | Relative xpaths | `Defs/StatDef[...]` is evaluated from the document node, as `XmlDocument.SelectNodes` does. Roughly 40% of real-world patch xpaths are written this way |
 
-All twelve operation classes are implemented: `Add`, `Insert`, `Remove`, `Replace`,
-`AttributeAdd`, `AttributeSet`, `AttributeRemove`, `AddModExtension`, `SetName`,
-`Sequence`, `Test`, `Conditional`, plus `FindMod`.
+All twelve operation classes are implemented: `Add`, `Insert`, `Remove`, `Replace`, `AttributeAdd`, `AttributeSet`, `AttributeRemove`, `AddModExtension`, `SetName`, `Sequence`, `Test`, `Conditional`, plus `FindMod`.
 
-## Findings and warnings
+</details>
 
-Findings set the exit code. Kinds: `no-match`, `bad-xpath` (the xpath does not parse),
-`bad-operation` (a class is missing something it needs), `unknown-operation` (a
-misspelled built-in such as `PatchOperationsequence`), `parse-error` (malformed XML,
-reported with file and line while every other file still loads).
+<details>
+<summary><strong>Findings, warnings, and output formats</strong></summary>
 
-Warnings never affect the exit code and are hidden with `--no-warnings`: duplicate
-defNames across active mods, a patch file whose root is not `<Patch>`, a
-`PatchOperationSequence` with an empty `<operations>` list, unreadable `About.xml`.
+Findings set the exit code. Kinds: `no-match`, `bad-xpath` (the xpath does not parse), `bad-operation` (a class is missing something it needs), `unknown-operation` (a misspelled built-in such as `PatchOperationsequence`), `parse-error` (malformed XML, reported with file and line while every other file still loads).
 
-## Output formats
+Warnings never affect the exit code and are hidden with `--no-warnings`: duplicate defNames across active mods, a patch file whose root is not `<Patch>`, a `PatchOperationSequence` with an empty `<operations>` list, unreadable `About.xml`.
 
-`--format text` (default), `--format json` for tooling, `--format github` for
-annotations:
+Output formats: `--format text` (default), `--format json` for tooling, `--format github` for annotations:
 
-```
+```text
 ::error file=Patches/Core/Stats/Stats.xml,line=6,title=PatchOperationAdd::matched 0 nodes%0Axpath: Defs/StatDef[defName="Flammability"]%0A...
 ```
 
-The JSON report carries the full skipped list, the diagnosis, and a summary with
-`operationsChecked`, `defsLoaded`, `nodesGatedByMayRequire` and the mods in load order.
+The JSON report carries the full skipped list, the diagnosis, and a summary with `operationsChecked`, `defsLoaded`, `nodesGatedByMayRequire`, and the mods in load order.
 
-## Limitations
+</details>
 
-- Operation classes provided by mod assemblies, such as
-  `CombatExtended.PatchOperationMakeGunCECompatible`, cannot be evaluated without running
-  C#. They are counted in the summary and never reported as findings.
-- rimpatch checks whether an xpath resolves. It does not check that the value you patch
-  in is a field the game's classes actually have; that needs `Assembly-CSharp.dll`.
-- `PatchOperationFindMod` matches on mod name, as the game does, and falls back to
-  packageId.
+<details>
+<summary><strong>Limitations, tests, and audience</strong></summary>
+
+**Limitations**
+
+- Operation classes provided by mod assemblies, such as `CombatExtended.PatchOperationMakeGunCECompatible`, cannot be evaluated without running C#. They are counted in the summary and never reported as findings.
+- rimpatch checks whether an xpath resolves. It does not check that the value you patch in is a field the game's classes actually have; that needs `Assembly-CSharp.dll`.
+- `PatchOperationFindMod` matches on mod name, as the game does, and falls back to packageId.
 - Vanilla defs come from your own install via `--game`. No game data is bundled.
-- Roughly a second per 50 operations against a 46,000-def tree. A single mod against Core
-  plus expansions is a few seconds; a 242-mod load order is about a minute.
+- Roughly a second per 50 operations against a 46,000-def tree. A single mod against Core plus expansions is a few seconds; a 242-mod load order is about a minute.
 
-## Tests
+**Tests**
 
-```
+```bash
 python -m pip install -e ".[dev]"
-python -m pytest                      # everything
-python -m pytest -m "not integration" # skip the test that fetches Combat Extended
+python -m pytest                        # everything
+python -m pytest -m "not integration"   # skip the test that fetches Combat Extended
 ```
 
-The integration test pulls Combat Extended's live Patches tree from GitHub and asserts
-every operation in it parses and evaluates without raising. It skips itself if GitHub is
-unreachable.
+The integration test pulls Combat Extended's live Patches tree from GitHub and asserts every operation in it parses and evaluates without raising. It skips itself if GitHub is unreachable.
 
-## Who this is for
+**Who this is for**
 
-Anyone who ships a RimWorld mod with a `Patches/` folder and keeps the source in git.
-There are roughly 500 repos tagged `rimworld-mod` on GitHub and about 53,000 XML files
-using `PatchOperationAdd`, so the thing it checks is everywhere, but the audience that can
-wire it into CI is the subset who version their mod rather than editing straight in the
-Workshop folder.
+Anyone who ships a RimWorld mod with a `Patches/` folder and keeps the source in git. There are roughly 500 repos tagged `rimworld-mod` on GitHub and about 53,000 XML files using `PatchOperationAdd`, so the thing it checks is everywhere, but the audience that can wire it into CI is the subset who version their mod rather than editing straight in the Workshop folder.
 
-It is not a mod manager and not a player-facing tool. If you do not write patches, it has
-nothing to tell you.
+It is not a mod manager and not a player-facing tool. If you do not write patches, it has nothing to tell you.
 
-## Support
+</details>
 
-If rimpatch saves you time catching broken patches, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
+---
 
-## License
+**Support:** If rimpatch saves you time catching broken patches, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
 
-MIT.
+**License:** [MIT](LICENSE).

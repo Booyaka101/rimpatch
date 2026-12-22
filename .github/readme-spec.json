@@ -1,0 +1,143 @@
+{
+  "title": "rimpatch",
+  "repo_slug": "rimpatch",
+  "category": "CI / LINTER",
+  "meta_right": "v1.2.0 · PYTHON 3.11+ · MIT",
+  "tagline": "Find RimWorld PatchOperations that no longer resolve, without launching the game.",
+  "schematic": "lint",
+  "status": "ok",
+  "metrics": [
+    [
+      "OPERATIONS",
+      "12 + FindMod"
+    ],
+    [
+      "CE 1.6 CORPUS",
+      "2,830 ops, 0 findings"
+    ],
+    [
+      "DEPENDENCIES",
+      "lxml, click"
+    ],
+    [
+      "RUNTIME",
+      "Python 3.11+"
+    ]
+  ],
+  "buttons": [
+    {
+      "label": "QUICK START",
+      "primary": true
+    },
+    {
+      "label": "PYPI PACKAGE"
+    },
+    {
+      "label": "RELEASE v1.2.0"
+    }
+  ],
+  "pipeline": [
+    {
+      "title": "DISCOVER",
+      "lines": [
+        "Find install + Steam",
+        "Read ModsConfig.xml"
+      ]
+    },
+    {
+      "title": "ORDER",
+      "lines": [
+        "Official content first",
+        "Deps / loadAfter rules"
+      ]
+    },
+    {
+      "title": "LOAD DEFS",
+      "lines": [
+        "Apply LoadFolders.xml",
+        "Gate MayRequire nodes"
+      ]
+    },
+    {
+      "title": "EVALUATE",
+      "lines": [
+        "Run 12 ops + FindMod",
+        "Track Sequence skips"
+      ],
+      "accent": true
+    },
+    {
+      "title": "REPORT",
+      "lines": [
+        "deepest match + hints",
+        "text, json, github"
+      ]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "VERIFIED / RIMWORLD 1.6",
+    "rows": [
+      {
+        "label": "CE + Core & 5 DLCs",
+        "pct": 1.0,
+        "value": "2,830 ops, 0 findings",
+        "tone": "forest"
+      },
+      {
+        "label": "CE standalone (no Core)",
+        "pct": 0.96,
+        "value": "1,401 / 1,459 flagged",
+        "tone": "accent"
+      },
+      {
+        "label": "Relative patch xpaths",
+        "pct": 0.4,
+        "value": "~40% of real xpaths",
+        "tone": "neutral"
+      },
+      {
+        "label": "Eval rate (46k defs)",
+        "pct": 0.5,
+        "value": "~50 ops / sec",
+        "tone": "neutral"
+      }
+    ]
+  },
+  "demo": {
+    "title": "rimpatch · bash",
+    "lines": [
+      {
+        "kind": "cmd",
+        "text": "cd MyMod && rimpatch check"
+      },
+      {
+        "kind": "dim",
+        "text": "rimpatch: note: checking the current folder as a mod: D:\\Mods\\MyMod"
+      },
+      {
+        "kind": "ok",
+        "text": "0 findings (2830 operations checked)"
+      },
+      {
+        "kind": "cmd",
+        "text": "rimpatch check --mods ./CombatExtended"
+      },
+      {
+        "kind": "accent",
+        "text": "Patches/Core/Stats/Stats.xml:6  PatchOperationAdd  matched 0 nodes"
+      },
+      {
+        "kind": "dim",
+        "text": "  deepest match: Defs (1 node) - no StatDef with defName=\"Flammability\" among active mods"
+      },
+      {
+        "kind": "out",
+        "text": "1401 findings in 96 files (1459 operations checked, 4.3s)"
+      }
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "pypi": "rimpatch"
+  }
+}
