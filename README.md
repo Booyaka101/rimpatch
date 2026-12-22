@@ -307,6 +307,10 @@ Workshop folder.
 It is not a mod manager and not a player-facing tool. If you do not write patches, it has
 nothing to tell you.
 
+## Support
+
+If rimpatch saves you time catching broken patches, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
+
 ## License
 
 MIT.

@@ -33,6 +33,7 @@ Homepage = "https://github.com/Booyaka101/rimpatch"
 Repository = "https://github.com/Booyaka101/rimpatch"
 Issues = "https://github.com/Booyaka101/rimpatch/issues"
 Changelog = "https://github.com/Booyaka101/rimpatch/blob/main/CHANGELOG.md"
+Sponsor = "https://github.com/sponsors/Booyaka101"
 
 [project.scripts]
 rimpatch = "rimpatch.cli:main"
