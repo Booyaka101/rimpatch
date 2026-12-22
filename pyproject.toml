@@ -9,7 +9,7 @@ description = "Find RimWorld PatchOperations that no longer resolve, without lau
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-authors = [{ name = "Christiaan Bosch", email = "cbosch101@gmail.com" }]
+authors = [{ name = "Christo Bosch", email = "cbosch101@gmail.com" }]
 keywords = ["rimworld", "modding", "xml", "xpath", "patchoperation", "linter", "ci"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
