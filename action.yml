@@ -1,6 +1,6 @@
 name: rimpatch
 description: Find RimWorld PatchOperations that no longer resolve, without launching the game.
-author: Christiaan Bosch
+author: Christo Bosch
 branding:
   icon: crosshair
   color: orange
