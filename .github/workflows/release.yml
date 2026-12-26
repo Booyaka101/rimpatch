@@ -1,0 +1,61 @@
+name: Release
+
+# Publishes rimpatch to PyPI via OIDC Trusted Publishing when a v*.*.* tag is
+# pushed (or on workflow_dispatch with an optional existing tag). Matches only
+# v*.*.* so moving the floating v1 action tag never triggers a PyPI publish.
+#
+# PyPI Trusted Publisher registration must match:
+#   Booyaka101 / rimpatch / release.yml (environment: pypi)
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing git tag to publish (e.g. v1.2.1). Leave empty to use the selected ref.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --upgrade pip build twine
+          pip install -e ".[dev]"
+      - name: Unit tests
+        env:
+          RIMPATCH_NO_AUTODETECT: '1'
+        run: python -m pytest -m "not integration"
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-dist
+          path: dist/
+
+  publish-pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
