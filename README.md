@@ -7,17 +7,16 @@
 <p align="center">
   <a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg"><img alt="Quick Start" src=".github/assets/btn-1-dark.svg" height="34"></picture></a>
   &nbsp;
-  <a href="https://pypi.org/project/rimpatch/"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg"><img alt="PyPI Package" src=".github/assets/btn-2-dark.svg" height="34"></picture></a>
+  <a href="https://github.com/Booyaka101/rimpatch/releases"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg"><img alt="GitHub Releases" src=".github/assets/btn-2-dark.svg" height="34"></picture></a>
   &nbsp;
-  <a href="https://github.com/Booyaka101/rimpatch/releases/tag/v1.2.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg"><img alt="Release v1.2.0" src=".github/assets/btn-3-dark.svg" height="34"></picture></a>
+  <a href="#github-action"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg"><img alt="GitHub Action" src=".github/assets/btn-3-dark.svg" height="34"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/rimpatch/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=c24d2c"></a>
-  <a href="https://pypi.org/project/rimpatch/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=5c5a54"></a>
+  <a href="https://github.com/Booyaka101/rimpatch/releases"><img alt="GitHub release" src="https://img.shields.io/github/v/release/Booyaka101/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=c24d2c"></a>
   <a href="https://github.com/Booyaka101/rimpatch/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimpatch/ci.yml?branch=main&amp;label=ci&amp;style=flat-square&amp;labelColor=181816"></a>
   <a href="https://github.com/Booyaka101/rimpatch/actions/workflows/published.yml"><img alt="Published artifacts" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimpatch/published.yml?branch=main&amp;label=published&amp;style=flat-square&amp;labelColor=181816"></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/pypi/l/rimpatch?style=flat-square&amp;labelColor=181816&amp;color=5c5a54"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-5c5a54?style=flat-square&amp;labelColor=181816"></a>
 </p>
 
 <p align="center">
@@ -30,7 +29,9 @@ RimWorld applies your `Patches/**/*.xml` to the combined Def tree at load time. 
 Failed to find a node with the given xpath: Defs/ThingDef[defName="Gun_Autopistol"]/statBases
 ```
 
-You find out when a player opens an issue. **rimpatch** assembles the same Def tree the game would assemble, runs every operation against it in load order, and tells you which ones match zero nodes, with file, line, mod, class, and xpath. No game launch, no C#, no bundled game data.
+You find out when a player opens an issue. **rimpatch** is a single static Rust binary that assembles the same Def tree the game would assemble, runs every operation against it in load order, and tells you which ones match zero nodes, with file, line, mod, class, and xpath. No game launch, no C#, no Python runtime, and no bundled game data.
+
+> **PyPI freeze:** The legacy Python package on PyPI stays frozen at `1.2.0` (and the floating `v1` GitHub Action tag remains frozen on Python `1.x`). Version `2.0.0` and newer ship as pure-Rust single binaries (`rimpatch.exe`, `rimpatch-linux-x86_64`, `rimpatch-macos-aarch64`) on [GitHub Releases](https://github.com/Booyaka101/rimpatch/releases) with `SHA256SUMS.txt`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
@@ -46,10 +47,18 @@ You find out when a player opens an issue. **rimpatch** assembles the same Def t
 
 ## Quick Start
 
-Install from PyPI (Python 3.11+, pulls in `lxml` and `click`):
+Download the prebuilt binary for your platform from [GitHub Releases](https://github.com/Booyaka101/rimpatch/releases) (`rimpatch.exe`, `rimpatch-linux-x86_64`, or `rimpatch-macos-aarch64`), verify it against `SHA256SUMS.txt`, and place it on `PATH`.
+
+Or build from source with Rust 1.85 or newer:
 
 ```bash
-pip install rimpatch
+cargo install --git https://github.com/Booyaka101/rimpatch --locked
+```
+
+Legacy Python `1.2.0` remains available on PyPI (frozen, no further Python releases):
+
+```bash
+pip install rimpatch==1.2.0
 ```
 
 Stand in your mod folder and run it. rimpatch treats the current folder as the mod and finds your RimWorld install on its own, including Steam libraries on other drives:
@@ -165,7 +174,7 @@ Patches/ButcherRotten.xml:3  PatchOperationReplace  matched 0 nodes
 
 ## GitHub Action
 
-`action.yml` at the repo root installs the package and runs `rimpatch check --format github`, so findings land as inline annotations on the changed lines.
+`action.yml` at the repo root downloads the verified Rust release binary (`SHA256SUMS.txt`) and runs `rimpatch check --format github`, so findings land as inline annotations on the changed lines without setting up Python.
 
 ```yaml
 name: Patches
@@ -183,12 +192,12 @@ jobs:
           repository: CombatExtended-Continued/CombatExtended
           path: ../CombatExtended
 
-      - uses: Booyaka101/rimpatch@v1
+      - uses: Booyaka101/rimpatch@v2
         with:
           repo: .
 ```
 
-Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`, `baseline`, `strict`, `warnings`, `fail-on-findings`, `version`, `python-version`.
+Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`, `baseline`, `strict`, `warnings`, `fail-on-findings`, `version` (empty for latest GitHub Release, `local` to build from source, or `1.x` for the frozen PyPI fallback), `python-version` (legacy input kept for `1.x` compatibility).
 Outputs: `findings` (count) and `report` (path to the JSON report).
 
 Without a RimWorld install on the runner, vanilla defs are absent, so operations targeting Core will legitimately report as unresolved. Either check out the mods you patch as siblings, or scope the action to a mod that only patches other mods.
@@ -207,7 +216,7 @@ Without a RimWorld install on the runner, vanilla defs are absent, so operations
   <img alt="Measured rimpatch telemetry against Combat Extended and RimWorld 1.6" src=".github/assets/metrics-dark.svg" width="100%">
 </picture>
 
-Verified against Combat Extended's real `Patches` tree on RimWorld 1.6 with all five expansions. Expect roughly a second per 50 operations against a 46,000-def tree: a single mod against Core plus expansions takes a few seconds, and a 242-mod load order takes about a minute.
+Verified against Combat Extended's real `Patches` tree on RimWorld 1.6 with all five expansions, and verified against a 47-case CLI behavioral baseline recorded from Python `1.2.0`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
@@ -238,6 +247,8 @@ Verified against Combat Extended's real `Patches` tree on RimWorld 1.6 with all 
 | `--exit-zero` | Always exit 0 |
 | `--baseline FILE` | Accept the findings recorded in FILE, report only new ones |
 | `--write-baseline FILE` | Record the current findings and exit 0 |
+| `--export-priors FILE` | Write `schema_version: 1` def-owner, patcher, and suspect priors JSON for `rimbisect` |
+| `--synthesize-fixes FILE` | Write verified bijective rename `PatchOperationSequence` fixes to XML or JSON |
 
 Environment: `RIMWORLD_DIR` and `RIMWORLD_CONFIG_DIR` point detection straight at an install or a Config folder. `RIMPATCH_NO_AUTODETECT=1` turns detection off entirely, so a run cannot depend on what happens to be installed. Set it in CI for reproducibility.
 
@@ -284,7 +295,7 @@ The GitHub Action takes the same file via the `baseline` input.
 </details>
 
 <details>
-<summary><strong>What rimpatch models (12 built-in operations + FindMod)</strong></summary>
+<summary><strong>What rimpatch models (12 built-in operations + FindMod + CE/VEF)</strong></summary>
 
 Every one of these is a place a naive checker would invent failures that the game never reports:
 
@@ -301,7 +312,7 @@ Every one of these is a place a naive checker would invent failures that the gam
 | Def inheritance | Not resolved, because the game applies patches *before* resolving `ParentName`. A patch cannot see an inherited field, and rimpatch cannot either |
 | Relative xpaths | `Defs/StatDef[...]` is evaluated from the document node, as `XmlDocument.SelectNodes` does. Roughly 40% of real-world patch xpaths are written this way |
 
-All twelve operation classes are implemented: `Add`, `Insert`, `Remove`, `Replace`, `AttributeAdd`, `AttributeSet`, `AttributeRemove`, `AddModExtension`, `SetName`, `Sequence`, `Test`, `Conditional`, plus `FindMod`.
+All twelve built-in operation classes are implemented: `Add`, `Insert`, `Remove`, `Replace`, `AttributeAdd`, `AttributeSet`, `AttributeRemove`, `AddModExtension`, `SetName`, `Sequence`, `Test`, `Conditional`, plus `FindMod` and static handlers for common Combat Extended and Vanilla Expanded Framework patch operations (`PatchOperationMakeGunCECompatible`, `PatchOperationAddOrReplace`, `PatchOperationFindModAll`, `PatchOperationPatchedBy`, and aliases).
 
 </details>
 
@@ -318,7 +329,7 @@ Output formats: `--format text` (default), `--format json` for tooling, `--forma
 ::error file=Patches/Core/Stats/Stats.xml,line=6,title=PatchOperationAdd::matched 0 nodes%0Axpath: Defs/StatDef[defName="Flammability"]%0A...
 ```
 
-The JSON report carries the full skipped list, the diagnosis, and a summary with `operationsChecked`, `defsLoaded`, `nodesGatedByMayRequire`, and the mods in load order.
+The JSON report carries the full skipped list, the diagnosis, synthesized rename fixes, and a summary with `operationsChecked`, `defsLoaded`, `nodesGatedByMayRequire`, and the mods in load order.
 
 </details>
 
@@ -327,21 +338,18 @@ The JSON report carries the full skipped list, the diagnosis, and a summary with
 
 **Limitations**
 
-- Operation classes provided by mod assemblies, such as `CombatExtended.PatchOperationMakeGunCECompatible`, cannot be evaluated without running C#. They are counted in the summary and never reported as findings.
+- Unsupported operation classes provided by mod assemblies cannot be evaluated without running C#. They are counted in the summary and never reported as findings.
 - rimpatch checks whether an xpath resolves. It does not check that the value you patch in is a field the game's classes actually have; that needs `Assembly-CSharp.dll`.
 - `PatchOperationFindMod` matches on mod name, as the game does, and falls back to packageId.
 - Vanilla defs come from your own install via `--game`. No game data is bundled.
-- Roughly a second per 50 operations against a 46,000-def tree. A single mod against Core plus expansions is a few seconds; a 242-mod load order is about a minute.
 
 **Tests**
 
 ```bash
-python -m pip install -e ".[dev]"
-python -m pytest                        # everything
-python -m pytest -m "not integration"   # skip the test that fetches Combat Extended
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
 ```
-
-The integration test pulls Combat Extended's live Patches tree from GitHub and asserts every operation in it parses and evaluates without raising. It skips itself if GitHub is unreachable.
 
 **Who this is for**
 
@@ -353,6 +361,6 @@ It is not a mod manager and not a player-facing tool. If you do not write patche
 
 ---
 
-**Support:** If rimpatch saves you time catching broken patches, you can support maintenance via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
+**Support:** If rimpatch saves you time catching broken patches, you can support maintenance via [GitHub Sponsors](https://github.com/Booyaka101/rimpatch).
 
 **License:** [MIT](LICENSE).
