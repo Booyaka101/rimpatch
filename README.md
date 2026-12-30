@@ -287,7 +287,7 @@ The GitHub Action takes the same file via the `baseline` input.
 <summary><strong>Getting the load order right</strong></summary>
 
 - `--mods-config auto` is the exact answer: the active list and order the game itself will use, found for you. Pass a path instead if you keep it somewhere unusual. `rimpatch where` shows which one it picked.
-- Otherwise official content loads first, then your mods are ordered by what they declare: `modDependencies`, `loadAfter`, `loadBefore`, and the `force*` variants. Anything the mods do not constrain keeps the order you gave. `--no-auto-order` turns this off and uses your order verbatim.
+- Otherwise official content loads first, then your mods are ordered by what they declare: `modDependencies`, `loadAfter`, `loadBefore`, the `force*` variants, and their `*ByVersion` blocks for the active game version (with `<vX.Y>` overriding the unversioned tag, and `<alternativePackageIds>` satisfying dependencies and ordering edges). Anything the mods do not constrain keeps the order you gave. `--no-auto-order` turns this off and uses your order verbatim.
 - Mods you pass that are not in the `ModsConfig.xml` you gave are still checked, and are still ordered by those declared rules. They are listed in a note so it is clear they are not part of the active list.
 - If a mod declares a `modDependencies` entry that is not loaded at all, and that mod has operations matching nothing, rimpatch says so. Those findings usually say more about the load order than about the mod.
 - `rimpatch mods ...` prints the resolved order and each mod's content folders, which is the fastest way to see why something did or did not load.

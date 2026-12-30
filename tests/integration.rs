@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use rimpatch::baseline;
 use rimpatch::discover::{
-    expand_mod_paths, order_by_declared_rules, read_mod, resolve_load_order, Dependency,
-    LoadFolder, Mod,
+    expand_mod_paths, find_sibling_dependencies_for_version, order_by_declared_rules,
+    order_by_declared_rules_for_version, read_mod, resolve_load_order,
+    resolve_load_order_for_version, unsatisfied_dependencies_for_version, Dependency, LoadFolder,
+    Mod,
 };
 use rimpatch::engine::{build_priors, check, Report};
 use rimpatch::locate;
@@ -59,29 +61,10 @@ fn make_mod(
     defs: &[(&str, &str)],
     patches: &[(&str, &str)],
 ) -> PathBuf {
-    fs::create_dir_all(root.join("About")).unwrap();
-    fs::write(
-        root.join("About").join("About.xml"),
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModMetaData><packageId>{package_id}</packageId><name>{name}</name></ModMetaData>\n"
-        ),
-    )
-    .unwrap();
-    if !defs.is_empty() {
-        let defs_dir = root.join("Defs");
-        fs::create_dir_all(&defs_dir).unwrap();
-        for (fname, body) in defs {
-            fs::write(defs_dir.join(fname), body).unwrap();
-        }
-    }
-    if !patches.is_empty() {
-        let patches_dir = root.join("Patches");
-        fs::create_dir_all(&patches_dir).unwrap();
-        for (fname, body) in patches {
-            fs::write(patches_dir.join(fname), body).unwrap();
-        }
-    }
-    root.to_path_buf()
+    let about_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModMetaData><packageId>{package_id}</packageId><name>{name}</name></ModMetaData>\n"
+    );
+    make_mod_with_about(root, &about_xml, defs, patches)
 }
 
 fn fake_install(root: &Path) -> PathBuf {
@@ -111,21 +94,44 @@ fn make_synthetic_mod(
         path: PathBuf::from(package_id),
         package_id: package_id.to_string(),
         name: package_id.to_string(),
-        author: String::new(),
-        supported_versions: Vec::new(),
         dependencies: deps
             .iter()
             .map(|d| Dependency {
                 package_id: (*d).to_string(),
                 display_name: (*d).to_string(),
+                alternative_package_ids: Vec::new(),
             })
             .collect(),
         load_after: after.iter().map(|s| normalise_package_id(s)).collect(),
         load_before: before.iter().map(|s| normalise_package_id(s)).collect(),
-        load_folders: Default::default(),
         official,
-        about_problem: None,
+        ..Mod::default()
     }
+}
+
+fn make_mod_with_about(
+    root: &Path,
+    about_xml: &str,
+    defs: &[(&str, &str)],
+    patches: &[(&str, &str)],
+) -> PathBuf {
+    fs::create_dir_all(root.join("About")).unwrap();
+    fs::write(root.join("About").join("About.xml"), about_xml).unwrap();
+    if !defs.is_empty() {
+        let defs_dir = root.join("Defs");
+        fs::create_dir_all(&defs_dir).unwrap();
+        for (fname, body) in defs {
+            fs::write(defs_dir.join(fname), body).unwrap();
+        }
+    }
+    if !patches.is_empty() {
+        let patches_dir = root.join("Patches");
+        fs::create_dir_all(&patches_dir).unwrap();
+        for (fname, body) in patches {
+            fs::write(patches_dir.join(fname), body).unwrap();
+        }
+    }
+    root.to_path_buf()
 }
 
 #[test]
@@ -582,5 +588,593 @@ fn duplicate_defnames_same_relpath_and_line_preserve_deterministic_load_order() 
     assert_eq!(
         report.warnings[0].related,
         vec!["Example.Second:Defs/Shared.xml:2".to_string()]
+    );
+}
+
+#[test]
+fn byversion_empty_override_and_case_insensitivity() {
+    let tmp = TempDir::new().unwrap();
+    let about = r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>MultiVer</name>
+  <packageId>Example.MultiVer</packageId>
+  <supportedVersions>
+    <li>1.5</li>
+    <li>1.6</li>
+    <li>1.7</li>
+  </supportedVersions>
+  <modDependencies>
+    <li>
+      <packageId>Legacy.Required</packageId>
+      <displayName>Legacy Required</displayName>
+    </li>
+  </modDependencies>
+  <ModDependenciesByVersion>
+    <v1.5>
+      <li>
+        <PackageId>UnlimitedHugs.HugsLib</PackageId>
+        <DisplayName>HugsLib</DisplayName>
+      </li>
+    </v1.5>
+    <V1.6 />
+    <v1.7>
+      <LI>
+        <packageId>Framework.V17</packageId>
+        <displayName>Framework 1.7</displayName>
+        <AlternativePackageIds>
+          <LI>Framework.V17.Fork_steam</LI>
+          <li>Framework.V17.Alt_copy</li>
+        </AlternativePackageIds>
+      </LI>
+    </v1.7>
+  </ModDependenciesByVersion>
+  <loadAfter>
+    <li>unversioned.after</li>
+  </loadAfter>
+  <forceLoadAfter>
+    <li>unversioned.force.after</li>
+  </forceLoadAfter>
+  <LoadAfterByVersion>
+    <V1.6>
+      <li>v16.after</li>
+    </V1.6>
+    <v1.7 />
+  </LoadAfterByVersion>
+  <forceLoadAfterByVersion>
+    <v1.7>
+      <li>v17.force.after</li>
+    </v1.7>
+  </forceLoadAfterByVersion>
+  <loadBefore>
+    <li>unversioned.before</li>
+  </loadBefore>
+  <forceLoadBefore>
+    <li>unversioned.force.before</li>
+  </forceLoadBefore>
+  <loadBeforeByVersion>
+    <v1.6>
+      <li>Ludeon.RimWorld</li>
+    </v1.6>
+  </loadBeforeByVersion>
+  <forceLoadBeforeByVersion>
+    <v1.6 />
+  </forceLoadBeforeByVersion>
+</ModMetaData>
+"#;
+    let dir = make_mod_with_about(&tmp.path().join("MultiVer"), about, &[], &[]);
+    let m = read_mod(&dir);
+
+    // 1.4 has no *ByVersion entry -> falls back to unversioned tags.
+    assert_eq!(m.effective_dependencies("1.4").len(), 1);
+    assert_eq!(
+        m.effective_dependencies("1.4")[0].package_id,
+        "Legacy.Required"
+    );
+    assert_eq!(
+        m.effective_load_after("1.4"),
+        vec!["unversioned.after", "unversioned.force.after"]
+    );
+    assert_eq!(
+        m.effective_load_before("1.4"),
+        vec!["unversioned.before", "unversioned.force.before"]
+    );
+
+    // 1.5 uses <v1.5> dependencies.
+    assert_eq!(m.effective_dependencies("1.5").len(), 1);
+    assert_eq!(
+        m.effective_dependencies("1.5")[0].package_id,
+        "UnlimitedHugs.HugsLib"
+    );
+
+    // Empty <V1.6 /> overrides non-empty unversioned <modDependencies>.
+    assert!(m.effective_dependencies("1.6").is_empty());
+    // <V1.6> overrides <loadAfter> while preserving unversioned <forceLoadAfter>.
+    assert_eq!(
+        m.effective_load_after("1.6"),
+        vec!["v16.after", "unversioned.force.after"]
+    );
+    // <v1.6> overrides <loadBefore> and empty <v1.6 /> clears <forceLoadBefore>.
+    assert_eq!(m.effective_load_before("1.6"), vec!["ludeon.rimworld"]);
+
+    // 1.7 resolves <v1.7> deps with normalized alternativePackageIds, empty loadAfter, and v1.7 forceLoadAfter.
+    let deps_17 = m.effective_dependencies("1.7");
+    assert_eq!(deps_17.len(), 1);
+    assert_eq!(deps_17[0].package_id, "Framework.V17");
+    assert_eq!(
+        deps_17[0].alternative_package_ids,
+        vec!["framework.v17.fork", "framework.v17.alt"]
+    );
+    assert_eq!(m.effective_load_after("1.7"), vec!["v17.force.after"]);
+    // Also verify major.minor version normalization (e.g. "V1.7.4976 rev1043").
+    assert_eq!(
+        m.effective_load_after("V1.7.4976 rev1043"),
+        vec!["v17.force.after"]
+    );
+}
+
+#[test]
+fn byversion_ordering_and_loadbefore_official() {
+    let tmp = TempDir::new().unwrap();
+    let core_dir = make_mod(
+        &tmp.path().join("Core"),
+        "Ludeon.RimWorld",
+        "Core",
+        &[],
+        &[],
+    );
+    let harmony_dir = make_mod_with_about(
+        &tmp.path().join("Harmony"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Harmony</name>
+  <packageId>brrainz.harmony</packageId>
+  <loadBeforeByVersion>
+    <v1.6><li>Ludeon.RimWorld</li></v1.6>
+    <v1.7 />
+  </loadBeforeByVersion>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+    let dep_dir = make_mod(
+        &tmp.path().join("Dep"),
+        "dep.framework",
+        "Dep Framework",
+        &[],
+        &[],
+    );
+    let mod_dir = make_mod_with_about(
+        &tmp.path().join("MyMod"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>MyMod</name>
+  <packageId>my.mod</packageId>
+  <forceLoadAfterByVersion>
+    <v1.6><li>dep.framework</li></v1.6>
+  </forceLoadAfterByVersion>
+  <loadBeforeByVersion>
+    <v1.7><li>dep.framework</li></v1.7>
+  </loadBeforeByVersion>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+
+    let mut core = read_mod(&core_dir);
+    core.official = true;
+    let harmony = read_mod(&harmony_dir);
+    let dep = read_mod(&dep_dir);
+    let my_mod = read_mod(&mod_dir);
+
+    // On 1.6: harmony loads before Core without cycle, and dep.framework loads before my.mod.
+    let (ordered_16, cyclic_16) = order_by_declared_rules_for_version(
+        vec![core.clone(), my_mod.clone(), dep.clone(), harmony.clone()],
+        "1.6",
+    );
+    assert!(cyclic_16.is_empty());
+    let ids_16: Vec<&str> = ordered_16.iter().map(|m| m.package_id.as_str()).collect();
+    assert_eq!(ids_16[0], "brrainz.harmony");
+    let pos_dep_16 = ids_16.iter().position(|&id| id == "dep.framework").unwrap();
+    let pos_my_16 = ids_16.iter().position(|&id| id == "my.mod").unwrap();
+    assert!(pos_dep_16 < pos_my_16);
+
+    // On 1.7: my.mod declares loadBefore dep.framework, and harmony has empty <v1.7 /> so Core loads first.
+    let (ordered_17, cyclic_17) =
+        order_by_declared_rules_for_version(vec![core, dep, my_mod, harmony], "1.7");
+    assert!(cyclic_17.is_empty());
+    let ids_17: Vec<&str> = ordered_17.iter().map(|m| m.package_id.as_str()).collect();
+    assert_eq!(ids_17[0], "Ludeon.RimWorld");
+    let pos_dep_17 = ids_17.iter().position(|&id| id == "dep.framework").unwrap();
+    let pos_my_17 = ids_17.iter().position(|&id| id == "my.mod").unwrap();
+    assert!(pos_my_17 < pos_dep_17);
+}
+
+#[test]
+fn alternative_package_ids_satisfy_order_and_resolve_siblings() {
+    let tmp = TempDir::new().unwrap();
+    let consumer_dir = make_mod_with_about(
+        &tmp.path().join("Consumer"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Consumer</name>
+  <packageId>example.consumer</packageId>
+  <modDependencies>
+    <li>
+      <packageId>orig.framework</packageId>
+      <displayName>Original Framework</displayName>
+      <alternativePackageIds>
+        <li>fork.framework</li>
+      </alternativePackageIds>
+    </li>
+  </modDependencies>
+</ModMetaData>"#,
+        &[],
+        &[(
+            "P.xml",
+            r#"<Patch><Operation Class="PatchOperationAdd"><xpath>Defs/StatDef[defName="ForkStat"]</xpath><value><defaultBaseValue>2</defaultBaseValue></value></Operation></Patch>"#,
+        )],
+    );
+    let fork_dir = make_mod(
+        &tmp.path().join("ForkFramework"),
+        "Fork.Framework",
+        "Fork Framework",
+        &[(
+            "Stats.xml",
+            "<Defs><StatDef><defName>ForkStat</defName></StatDef></Defs>",
+        )],
+        &[],
+    );
+
+    let consumer = read_mod(&consumer_dir);
+    let fork = read_mod(&fork_dir);
+
+    // Unsatisfied check treats fork.framework as satisfying orig.framework.
+    assert!(
+        unsatisfied_dependencies_for_version(&[consumer.clone(), fork.clone()], "1.6").is_empty()
+    );
+    assert_eq!(
+        unsatisfied_dependencies_for_version(std::slice::from_ref(&consumer), "1.6"),
+        vec![(
+            "example.consumer".to_string(),
+            "Original Framework".to_string()
+        )]
+    );
+
+    // Ordering links consumer after whichever alt ID is loaded, even when consumer is passed first.
+    let order =
+        resolve_load_order_for_version(vec![consumer.clone(), fork.clone()], None, true, "1.6");
+    let ids: Vec<&str> = order.mods.iter().map(|m| m.package_id.as_str()).collect();
+    assert_eq!(ids, vec!["Fork.Framework", "example.consumer"]);
+    assert!(order.unsatisfied.is_empty());
+
+    // Sibling resolution finds Fork.Framework via alternativePackageIds.
+    let mut already = HashSet::from([consumer.key()]);
+    let (resolved, unresolved) =
+        find_sibling_dependencies_for_version(&consumer_dir, &consumer, &mut already, "1.6");
+    assert!(unresolved.is_empty());
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].package_id, "Fork.Framework");
+    assert!(already.contains("fork.framework"));
+
+    // If an alternative is already present, sibling lookup skips it without reporting unresolved.
+    let (resolved_again, unresolved_again) =
+        find_sibling_dependencies_for_version(&consumer_dir, &consumer, &mut already, "1.6");
+    assert!(resolved_again.is_empty());
+    assert!(unresolved_again.is_empty());
+
+    // When both primary and alternative siblings exist, primary packageId is preferred.
+    let both_ws = tmp.path().join("both_ws");
+    let both_consumer = make_mod_with_about(
+        &both_ws.join("Consumer"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Consumer</name>
+  <packageId>example.consumer</packageId>
+  <modDependencies>
+    <li>
+      <packageId>orig.framework</packageId>
+      <alternativePackageIds><li>fork.framework</li></alternativePackageIds>
+    </li>
+  </modDependencies>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+    let _primary_sib = make_mod(
+        &both_ws.join("Orig"),
+        "orig.framework",
+        "Original Framework",
+        &[],
+        &[],
+    );
+    let _alt_sib = make_mod(
+        &both_ws.join("Fork"),
+        "fork.framework",
+        "Fork Framework",
+        &[],
+        &[],
+    );
+    let both_mod = read_mod(&both_consumer);
+    let mut both_already = HashSet::from([both_mod.key()]);
+    let (both_resolved, both_unresolved) =
+        find_sibling_dependencies_for_version(&both_consumer, &both_mod, &mut both_already, "1.6");
+    assert!(both_unresolved.is_empty());
+    assert_eq!(both_resolved.len(), 1);
+    assert_eq!(both_resolved[0].package_id, "orig.framework");
+
+    // Mods without *ByVersion blocks preserve unversioned v2.0.0 behavior across versions.
+    let plain_dir = make_mod_with_about(
+        &tmp.path().join("Plain"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Plain</name>
+  <packageId>example.plain</packageId>
+  <modDependencies><li><packageId>req.one</packageId></li></modDependencies>
+  <loadAfter><li>after.one</li></loadAfter>
+  <forceLoadAfter><li>force.after.one</li></forceLoadAfter>
+  <loadBefore><li>before.one</li></loadBefore>
+  <forceLoadBefore><li>force.before.one</li></forceLoadBefore>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+    let plain = read_mod(&plain_dir);
+    for ver in ["1.5", "1.6", "1.7"] {
+        assert_eq!(plain.effective_dependencies(ver).len(), 1);
+        assert_eq!(plain.effective_dependencies(ver)[0].package_id, "req.one");
+        assert_eq!(
+            plain.effective_load_after(ver),
+            vec!["after.one", "force.after.one"]
+        );
+        assert_eq!(
+            plain.effective_load_before(ver),
+            vec!["before.one", "force.before.one"]
+        );
+    }
+
+    // End-to-end CLI --repo resolves the fork sibling and passes with 0 findings.
+    let (code, stdout, stderr) = run_cli(
+        &[
+            "check",
+            "--no-game",
+            "--game-version",
+            "1.6",
+            "--repo",
+            consumer_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(!stderr.contains("declared dependency not found"));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["summary"]["findings"], 0);
+    assert_eq!(parsed["summary"]["starvedMods"], serde_json::json!([]));
+}
+
+#[test]
+fn cli_worked_example_and_modsconfig_before_repo_resolution() {
+    let tmp = TempDir::new().unwrap();
+    let my_mod = make_mod_with_about(
+        &tmp.path().join("my_mod"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>My Mod</name>
+  <packageId>my.mod</packageId>
+  <modDependenciesByVersion>
+    <v1.5>
+      <li>
+        <packageId>UnlimitedHugs.HugsLib</packageId>
+        <displayName>HugsLib</displayName>
+      </li>
+    </v1.5>
+    <v1.6 />
+  </modDependenciesByVersion>
+  <loadAfterByVersion>
+    <v1.6>
+      <li>dep.framework</li>
+    </v1.6>
+  </loadAfterByVersion>
+</ModMetaData>"#,
+        &[],
+        &[(
+            "Patch.xml",
+            r#"<Patch><Operation Class="PatchOperationAdd"><xpath>Defs/StatDef[defName="DepStat"]</xpath><value><defaultBaseValue>1</defaultBaseValue></value></Operation></Patch>"#,
+        )],
+    );
+    let dep_framework = make_mod(
+        &tmp.path().join("dep_framework"),
+        "dep.framework",
+        "Dep Framework",
+        &[(
+            "Stats.xml",
+            "<Defs><StatDef><defName>DepStat</defName></StatDef></Defs>",
+        )],
+        &[],
+    );
+
+    // Worked example: my_mod passed before dep_framework -> ordered after dep.framework on 1.6,
+    // 0 findings, and NO HugsLib dependency warning/starvedMod.
+    let (code, stdout, stderr) = run_cli(
+        &[
+            "check",
+            "--no-game",
+            "--game-version",
+            "1.6",
+            "--mods",
+            my_mod.to_str().unwrap(),
+            "--mods",
+            dep_framework.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["summary"]["findings"], 0);
+    assert_eq!(report["summary"]["starvedMods"], serde_json::json!([]));
+    assert_eq!(
+        report["summary"]["mods"],
+        serde_json::json!(["dep.framework", "my.mod"])
+    );
+
+    // On 1.5 with vanilla loaded and an unmatched patch, HugsLib IS reported as missing-dependency;
+    // on 1.6 it is NOT reported.
+    let game = fake_install(&tmp.path().join("RimWorld"));
+    let broken_ver_mod = make_mod_with_about(
+        &tmp.path().join("broken_ver"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Broken Ver</name>
+  <packageId>example.brokenver</packageId>
+  <modDependenciesByVersion>
+    <v1.5><li><packageId>UnlimitedHugs.HugsLib</packageId><displayName>HugsLib</displayName></li></v1.5>
+    <v1.6 />
+  </modDependenciesByVersion>
+</ModMetaData>"#,
+        &[],
+        &[(
+            "Miss.xml",
+            r#"<Patch><Operation Class="PatchOperationAdd"><xpath>Defs/StatDef[defName="NoSuchStat"]</xpath><value><x>1</x></value></Operation></Patch>"#,
+        )],
+    );
+    let (code16, out16, _) = run_cli(
+        &[
+            "check",
+            "--game",
+            game.to_str().unwrap(),
+            "--game-version",
+            "1.6",
+            "--mods",
+            broken_ver_mod.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code16, 1);
+    let rep16: serde_json::Value = serde_json::from_str(&out16).unwrap();
+    assert_eq!(rep16["summary"]["starvedMods"], serde_json::json!([]));
+    assert!(
+        !out16.contains("HugsLib"),
+        "1.6 should not warn about v1.5 HugsLib dependency: {out16}"
+    );
+
+    let (code15, out15, _) = run_cli(
+        &[
+            "check",
+            "--game",
+            game.to_str().unwrap(),
+            "--game-version",
+            "1.5",
+            "--mods",
+            broken_ver_mod.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code15, 1);
+    let rep15: serde_json::Value = serde_json::from_str(&out15).unwrap();
+    assert_eq!(
+        rep15["summary"]["starvedMods"],
+        serde_json::json!(["example.brokenver"])
+    );
+    assert!(
+        out15.contains("HugsLib"),
+        "1.5 should warn about v1.5 HugsLib dependency: {out15}"
+    );
+
+    // Verify ModsConfig.xml is read before --repo sibling resolution so v1.7 dependencies are used.
+    let ws = tmp.path().join("workspace");
+    let repo_mod = make_mod_with_about(
+        &ws.join("SubjectMod"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Subject</name>
+  <packageId>example.subject</packageId>
+  <supportedVersions>
+    <li>1.6</li>
+    <li>1.7</li>
+  </supportedVersions>
+  <modDependenciesByVersion>
+    <v1.6><li><packageId>legacy.v16.only</packageId><displayName>Legacy 1.6</displayName></li></v1.6>
+    <v1.7><li><packageId>modern.v17.lib</packageId><displayName>Modern 1.7</displayName></li></v1.7>
+  </modDependenciesByVersion>
+</ModMetaData>"#,
+        &[],
+        &[(
+            "P.xml",
+            r#"<Patch><Operation Class="PatchOperationAdd"><xpath>Defs/StatDef[defName="V17Stat"]</xpath><value><defaultBaseValue>3</defaultBaseValue></value></Operation></Patch>"#,
+        )],
+    );
+    let _v17_sibling = make_mod(
+        &ws.join("ModernLib"),
+        "modern.v17.lib",
+        "Modern 1.7",
+        &[(
+            "Stats.xml",
+            "<Defs><StatDef><defName>V17Stat</defName></StatDef></Defs>",
+        )],
+        &[],
+    );
+    let mods_cfg = tmp.path().join("ModsConfig.xml");
+    fs::write(
+        &mods_cfg,
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModsConfigData>
+  <version>1.7.4976 rev1043</version>
+  <activeMods>
+    <li>modern.v17.lib</li>
+    <li>example.subject</li>
+  </activeMods>
+</ModsConfigData>
+"#,
+    )
+    .unwrap();
+
+    let (code_cfg, out_cfg, err_cfg) = run_cli(
+        &[
+            "check",
+            "--no-game",
+            "--repo",
+            repo_mod.to_str().unwrap(),
+            "--mods-config",
+            mods_cfg.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code_cfg, 0, "stdout: {out_cfg}\nstderr: {err_cfg}");
+    assert!(
+        !err_cfg.contains("Legacy 1.6"),
+        "should not look for v1.6 sibling when ModsConfig.xml is 1.7: {err_cfg}"
+    );
+    let rep_cfg: serde_json::Value = serde_json::from_str(&out_cfg).unwrap();
+    assert_eq!(
+        rep_cfg["summary"]["mods"],
+        serde_json::json!(["modern.v17.lib", "example.subject"])
+    );
+    assert_eq!(rep_cfg["summary"]["findings"], 0);
+    assert_eq!(rep_cfg["summary"]["starvedMods"], serde_json::json!([]));
+
+    let (code_mods, out_mods, err_mods) = run_cli(
+        &[
+            "mods",
+            "--no-game",
+            "--repo",
+            repo_mod.to_str().unwrap(),
+            "--mods-config",
+            mods_cfg.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(code_mods, 0, "stdout: {out_mods}\nstderr: {err_mods}");
+    assert!(
+        out_mods.starts_with("game version 1.7"),
+        "expected game version 1.7 in mods output: {out_mods}"
     );
 }

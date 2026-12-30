@@ -29,10 +29,35 @@ fn version_prefix_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^(\d+\.\d+)").expect("valid version prefix regex"))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dependency {
     pub package_id: String,
     pub display_name: String,
+    pub alternative_package_ids: Vec<String>,
+}
+
+impl Dependency {
+    fn display_label(&self) -> String {
+        if self.display_name.is_empty() {
+            self.package_id.clone()
+        } else {
+            self.display_name.clone()
+        }
+    }
+
+    fn candidate_keys(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once(normalise_package_id(&self.package_id))
+            .chain(
+                self.alternative_package_ids
+                    .iter()
+                    .map(|alt| normalise_package_id(alt)),
+            )
+            .filter(|k| !k.is_empty())
+    }
+
+    fn is_satisfied_by(&self, present: &HashSet<String>) -> bool {
+        self.candidate_keys().any(|k| present.contains(&k))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +104,7 @@ impl LoadFolder {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Mod {
     pub path: PathBuf,
     pub package_id: String,
@@ -87,8 +112,15 @@ pub struct Mod {
     pub author: String,
     pub supported_versions: Vec<String>,
     pub dependencies: Vec<Dependency>,
+    pub dependencies_by_version: HashMap<String, Vec<Dependency>>,
     pub load_after: Vec<String>,
+    pub load_after_by_version: HashMap<String, Vec<String>>,
+    pub force_load_after: Vec<String>,
+    pub force_load_after_by_version: HashMap<String, Vec<String>>,
     pub load_before: Vec<String>,
+    pub load_before_by_version: HashMap<String, Vec<String>>,
+    pub force_load_before: Vec<String>,
+    pub force_load_before_by_version: HashMap<String, Vec<String>>,
     pub load_folders: HashMap<String, Vec<LoadFolder>>,
     pub official: bool,
     pub about_problem: Option<String>,
@@ -97,6 +129,39 @@ pub struct Mod {
 impl Mod {
     pub fn key(&self) -> String {
         normalise_package_id(&self.package_id)
+    }
+
+    /// Dependencies active for `version`, matching RimWorld's Verse.ModMetaData precedence:
+    /// a `<modDependenciesByVersion><vX.Y>` block (even if empty) overrides `<modDependencies>`.
+    pub fn effective_dependencies(&self, version: &str) -> &[Dependency] {
+        let key = version_key(version);
+        if let Some(versioned) = self.dependencies_by_version.get(&key) {
+            versioned.as_slice()
+        } else {
+            self.dependencies.as_slice()
+        }
+    }
+
+    /// Combined `loadAfter` + `forceLoadAfter` active for `version`.
+    pub fn effective_load_after(&self, version: &str) -> Vec<String> {
+        combine_versioned_ids(
+            version,
+            &self.load_after,
+            &self.load_after_by_version,
+            &self.force_load_after,
+            &self.force_load_after_by_version,
+        )
+    }
+
+    /// Combined `loadBefore` + `forceLoadBefore` active for `version`.
+    pub fn effective_load_before(&self, version: &str) -> Vec<String> {
+        combine_versioned_ids(
+            version,
+            &self.load_before,
+            &self.load_before_by_version,
+            &self.force_load_before,
+            &self.force_load_before_by_version,
+        )
     }
 
     /// Folders this mod loads content from, in ascending priority (later wins).
@@ -133,8 +198,40 @@ impl Mod {
     }
 }
 
+fn combine_versioned_ids(
+    version: &str,
+    primary: &[String],
+    primary_by_version: &HashMap<String, Vec<String>>,
+    forced: &[String],
+    forced_by_version: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let key = version_key(version);
+    let mut out = primary_by_version
+        .get(&key)
+        .map(Vec::as_slice)
+        .unwrap_or(primary)
+        .to_vec();
+    out.extend(
+        forced_by_version
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(forced)
+            .iter()
+            .cloned(),
+    );
+    out
+}
+
 fn version_key(version: &str) -> String {
-    format!("v{}", version.trim_start_matches('v'))
+    let trimmed = version.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if let Some(cap) = version_prefix_re().captures(stripped) {
+        return format!("v{}", &cap[1]);
+    }
+    format!("v{}", stripped.to_ascii_lowercase())
 }
 
 fn attr_ids(doc: &Document, node: NodeId, name: &str) -> Vec<String> {
@@ -167,7 +264,7 @@ fn parse_load_folders(path: &Path) -> Result<HashMap<String, Vec<LoadFolder>>, R
                 if_mod_not_active_all: attr_ids(&doc, item, "IfModNotActiveAll"),
             });
         }
-        result.insert(ver_tag.to_string(), entries);
+        result.insert(ver_tag.to_ascii_lowercase(), entries);
     }
     Ok(result)
 }
@@ -184,17 +281,84 @@ pub fn is_mod_dir(path: &Path) -> bool {
     about_path(path).is_some()
 }
 
-fn id_list(doc: &Document, root: NodeId, holders: &[&str]) -> Vec<String> {
+fn iter_children_ci<'a>(
+    doc: &'a Document,
+    parent: NodeId,
+    tag: &'a str,
+) -> impl Iterator<Item = NodeId> + 'a {
+    doc.children(parent)
+        .iter()
+        .copied()
+        .filter(move |&cid| doc.tag(cid).is_some_and(|t| t.eq_ignore_ascii_case(tag)))
+}
+
+fn find_child_ci(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
+    iter_children_ci(doc, parent, tag).next()
+}
+
+fn li_package_ids(doc: &Document, holder: NodeId) -> Vec<String> {
     let mut found = Vec::new();
-    for holder in holders {
-        for item in doc.findall_path(root, &format!("{holder}/li")) {
-            let value = doc.text_of(Some(item));
-            if !value.is_empty() {
-                found.push(normalise_package_id(&value));
-            }
+    for item in iter_children_ci(doc, holder, "li") {
+        let value = doc.text_of(Some(item));
+        if !value.is_empty() {
+            found.push(normalise_package_id(&value));
         }
     }
     found
+}
+
+fn parse_id_list(doc: &Document, parent: NodeId, tag: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for holder in iter_children_ci(doc, parent, tag) {
+        found.extend(li_package_ids(doc, holder));
+    }
+    found
+}
+
+fn parse_dependencies_holder(doc: &Document, holder: NodeId) -> Vec<Dependency> {
+    let mut dependencies = Vec::new();
+    for item in iter_children_ci(doc, holder, "li") {
+        let dep_id = doc.text_of(find_child_ci(doc, item, "packageId"));
+        if dep_id.is_empty() {
+            continue;
+        }
+        let display = doc.text_of(find_child_ci(doc, item, "displayName"));
+        let alternative_package_ids = parse_id_list(doc, item, "alternativePackageIds");
+        dependencies.push(Dependency {
+            display_name: if display.is_empty() {
+                dep_id.clone()
+            } else {
+                display
+            },
+            package_id: dep_id,
+            alternative_package_ids,
+        });
+    }
+    dependencies
+}
+
+fn parse_by_version<T, F>(
+    doc: &Document,
+    root: NodeId,
+    holder_tag: &str,
+    mut parse_entries: F,
+) -> HashMap<String, Vec<T>>
+where
+    F: FnMut(&Document, NodeId) -> Vec<T>,
+{
+    let mut map: HashMap<String, Vec<T>> = HashMap::new();
+    for holder in iter_children_ci(doc, root, holder_tag) {
+        for ver_node in doc.child_elements(holder) {
+            let Some(ver_tag) = doc.tag(ver_node) else {
+                continue;
+            };
+            let key = version_key(ver_tag);
+            let entries = parse_entries(doc, ver_node);
+            // Insert even when empty so an explicit <v1.6 /> clears unversioned fallback rules.
+            map.entry(key).or_default().extend(entries);
+        }
+    }
+    map
 }
 
 fn fallback_mod(path: &Path, about_problem: String) -> Mod {
@@ -206,14 +370,8 @@ fn fallback_mod(path: &Path, about_problem: String) -> Mod {
         path: path.to_path_buf(),
         package_id: dir_name.to_ascii_lowercase(),
         name: dir_name,
-        author: String::new(),
-        supported_versions: Vec::new(),
-        dependencies: Vec::new(),
-        load_after: Vec::new(),
-        load_before: Vec::new(),
-        load_folders: HashMap::new(),
-        official: false,
         about_problem: Some(about_problem),
+        ..Mod::default()
     }
 }
 
@@ -242,8 +400,8 @@ pub fn read_mod(path: &Path) -> Mod {
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let mut package_id = doc.text_of(doc.find_child(root, "packageId"));
-    let name_raw = doc.text_of(doc.find_child(root, "name"));
+    let mut package_id = doc.text_of(find_child_ci(&doc, root, "packageId"));
+    let name_raw = doc.text_of(find_child_ci(&doc, root, "name"));
     let name = if name_raw.is_empty() {
         dir_name.clone()
     } else {
@@ -256,30 +414,32 @@ pub fn read_mod(path: &Path) -> Mod {
         None
     };
 
-    let versions: Vec<String> = doc
-        .findall_path(root, "supportedVersions/li")
-        .into_iter()
+    let versions: Vec<String> = iter_children_ci(&doc, root, "supportedVersions")
+        .flat_map(|holder| iter_children_ci(&doc, holder, "li"))
         .map(|n| doc.text_of(Some(n)))
         .filter(|s| !s.is_empty())
         .collect();
 
-    let mut dependencies = Vec::new();
-    for holder in ["modDependencies/li", "modDependenciesByVersion/*/li"] {
-        for item in doc.findall_path(root, holder) {
-            let dep_id = doc.text_of(doc.find_child(item, "packageId"));
-            if !dep_id.is_empty() {
-                let display = doc.text_of(doc.find_child(item, "displayName"));
-                dependencies.push(Dependency {
-                    display_name: if display.is_empty() {
-                        dep_id.clone()
-                    } else {
-                        display
-                    },
-                    package_id: dep_id,
-                });
-            }
-        }
-    }
+    let dependencies: Vec<Dependency> = iter_children_ci(&doc, root, "modDependencies")
+        .flat_map(|holder| parse_dependencies_holder(&doc, holder))
+        .collect();
+    let dependencies_by_version = parse_by_version(
+        &doc,
+        root,
+        "modDependenciesByVersion",
+        parse_dependencies_holder,
+    );
+    let load_after = parse_id_list(&doc, root, "loadAfter");
+    let load_after_by_version = parse_by_version(&doc, root, "loadAfterByVersion", li_package_ids);
+    let force_load_after = parse_id_list(&doc, root, "forceLoadAfter");
+    let force_load_after_by_version =
+        parse_by_version(&doc, root, "forceLoadAfterByVersion", li_package_ids);
+    let load_before = parse_id_list(&doc, root, "loadBefore");
+    let load_before_by_version =
+        parse_by_version(&doc, root, "loadBeforeByVersion", li_package_ids);
+    let force_load_before = parse_id_list(&doc, root, "forceLoadBefore");
+    let force_load_before_by_version =
+        parse_by_version(&doc, root, "forceLoadBeforeByVersion", li_package_ids);
 
     let mut load_folders = HashMap::new();
     if let Some(folders_file) = find_path(path, "LoadFolders.xml") {
@@ -302,11 +462,18 @@ pub fn read_mod(path: &Path) -> Mod {
         path: path.to_path_buf(),
         package_id,
         name,
-        author: doc.text_of(doc.find_child(root, "author")),
+        author: doc.text_of(find_child_ci(&doc, root, "author")),
         supported_versions: versions,
         dependencies,
-        load_after: id_list(&doc, root, &["loadAfter", "forceLoadAfter"]),
-        load_before: id_list(&doc, root, &["loadBefore", "forceLoadBefore"]),
+        dependencies_by_version,
+        load_after,
+        load_after_by_version,
+        force_load_after,
+        force_load_after_by_version,
+        load_before,
+        load_before_by_version,
+        force_load_before,
+        force_load_before_by_version,
         load_folders,
         official: false,
         about_problem: problem,
@@ -458,27 +625,35 @@ impl LoadOrder {
 }
 
 pub fn unsatisfied_dependencies(mods: &[Mod]) -> Vec<(String, String)> {
+    let ver = game_version(None, None, mods);
+    unsatisfied_dependencies_for_version(mods, &ver)
+}
+
+pub fn unsatisfied_dependencies_for_version(mods: &[Mod], version: &str) -> Vec<(String, String)> {
     let present: HashSet<String> = mods.iter().map(Mod::key).collect();
     let mut gaps = Vec::new();
     for m in mods {
         let mut seen: HashSet<String> = HashSet::new();
-        for dep in &m.dependencies {
+        for dep in m.effective_dependencies(version) {
             let key = normalise_package_id(&dep.package_id);
-            if present.contains(&key) || !seen.insert(key) {
+            if dep.is_satisfied_by(&present) || !seen.insert(key) {
                 continue;
             }
-            let display = if dep.display_name.is_empty() {
-                dep.package_id.clone()
-            } else {
-                dep.display_name.clone()
-            };
-            gaps.push((m.package_id.clone(), display));
+            gaps.push((m.package_id.clone(), dep.display_label()));
         }
     }
     gaps
 }
 
 pub fn order_by_declared_rules(mods: Vec<Mod>) -> (Vec<Mod>, Vec<String>) {
+    let ver = game_version(None, None, &mods);
+    order_by_declared_rules_for_version(mods, &ver)
+}
+
+pub fn order_by_declared_rules_for_version(
+    mods: Vec<Mod>,
+    version: &str,
+) -> (Vec<Mod>, Vec<String>) {
     let keys: Vec<String> = mods.iter().map(Mod::key).collect();
     let index: HashMap<String, usize> = keys
         .iter()
@@ -508,25 +683,31 @@ pub fn order_by_declared_rules(mods: Vec<Mod>) -> (Vec<Mod>, Vec<String>) {
         .collect();
 
     for (pos, m) in mods.iter().enumerate() {
-        for other in &m.load_after {
-            if let Some(&earlier) = index.get(other) {
+        for other in m.effective_load_after(version) {
+            let key = normalise_package_id(&other);
+            if let Some(&earlier) = index.get(&key) {
                 link(earlier, pos);
             }
         }
-        for dep in &m.dependencies {
-            let dk = normalise_package_id(&dep.package_id);
-            if let Some(&earlier) = index.get(&dk) {
-                link(earlier, pos);
+        for dep in m.effective_dependencies(version) {
+            for candidate in dep.candidate_keys() {
+                if let Some(&earlier) = index.get(&candidate) {
+                    link(earlier, pos);
+                }
             }
         }
-        for other in &m.load_before {
+        let load_before: Vec<String> = m
+            .effective_load_before(version)
+            .into_iter()
+            .map(|lb| normalise_package_id(&lb))
+            .collect();
+        for other in &load_before {
             if let Some(&later) = index.get(other) {
                 link(pos, later);
             }
         }
         if !m.official
-            && !m
-                .load_before
+            && !load_before
                 .iter()
                 .any(|lb| official_keys.contains(lb.as_str()))
         {
@@ -583,6 +764,16 @@ pub fn resolve_load_order(
     active: Option<&[String]>,
     auto_order: bool,
 ) -> LoadOrder {
+    let ver = game_version(None, None, &mods);
+    resolve_load_order_for_version(mods, active, auto_order, &ver)
+}
+
+pub fn resolve_load_order_for_version(
+    mods: Vec<Mod>,
+    active: Option<&[String]>,
+    auto_order: bool,
+    version: &str,
+) -> LoadOrder {
     let mut by_key: HashMap<String, Mod> = HashMap::new();
     let mut insertion_keys: Vec<String> = Vec::new();
     let mut duplicates = Vec::new();
@@ -598,7 +789,7 @@ pub fn resolve_load_order(
     }
 
     let finish = |mut order: LoadOrder| {
-        order.unsatisfied = unsatisfied_dependencies(&order.mods);
+        order.unsatisfied = unsatisfied_dependencies_for_version(&order.mods, version);
         order
     };
 
@@ -617,7 +808,7 @@ pub fn resolve_load_order(
                 ..LoadOrder::default()
             });
         }
-        let (ordered, cyclic) = order_by_declared_rules(seeded);
+        let (ordered, cyclic) = order_by_declared_rules_for_version(seeded, version);
         return finish(LoadOrder {
             mods: ordered,
             duplicates,
@@ -642,7 +833,7 @@ pub fn resolve_load_order(
         .collect();
     let mut cyclic = Vec::new();
     if auto_order && !extra.is_empty() {
-        let (reordered, cyc) = order_by_declared_rules(extra);
+        let (reordered, cyc) = order_by_declared_rules_for_version(extra, version);
         extra = reordered;
         cyclic = cyc;
     }
@@ -664,6 +855,16 @@ pub fn find_sibling_dependencies(
     subject: &Mod,
     already: &mut HashSet<String>,
 ) -> (Vec<Mod>, Vec<String>) {
+    let ver = game_version(None, None, std::slice::from_ref(subject));
+    find_sibling_dependencies_for_version(repo, subject, already, &ver)
+}
+
+pub fn find_sibling_dependencies_for_version(
+    repo: &Path,
+    subject: &Mod,
+    already: &mut HashSet<String>,
+    version: &str,
+) -> (Vec<Mod>, Vec<String>) {
     let resolved_repo = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let mut candidates: HashMap<String, Mod> = HashMap::new();
     if let Some(parent) = resolved_repo.parent() {
@@ -683,21 +884,18 @@ pub fn find_sibling_dependencies(
 
     let mut resolved = Vec::new();
     let mut unresolved = Vec::new();
-    for dep in &subject.dependencies {
-        let key = normalise_package_id(&dep.package_id);
-        if already.contains(&key) {
+    for dep in subject.effective_dependencies(version) {
+        if dep.is_satisfied_by(already) {
             continue;
         }
-        if let Some(matched) = candidates.get(&key) {
+        if let Some((matched_key, matched)) = dep
+            .candidate_keys()
+            .find_map(|key| candidates.get(&key).map(|m| (key, m)))
+        {
             resolved.push(matched.clone());
-            already.insert(key);
+            already.insert(matched_key);
         } else {
-            let name = if dep.display_name.is_empty() {
-                dep.package_id.clone()
-            } else {
-                dep.display_name.clone()
-            };
-            unresolved.push(name);
+            unresolved.push(dep.display_label());
         }
     }
     (resolved, unresolved)
@@ -707,6 +905,14 @@ pub fn game_version(
     game_dir: Option<&Path>,
     mods_config_version: Option<&str>,
     mods: &[Mod],
+) -> String {
+    game_version_iter(game_dir, mods_config_version, mods.iter())
+}
+
+pub(crate) fn game_version_iter<'a>(
+    game_dir: Option<&Path>,
+    mods_config_version: Option<&str>,
+    mods: impl IntoIterator<Item = &'a Mod>,
 ) -> String {
     let prefix_re = version_prefix_re();
     if let Some(gdir) = game_dir {

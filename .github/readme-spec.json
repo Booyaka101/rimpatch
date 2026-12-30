@@ -2,7 +2,7 @@
   "title": "rimpatch",
   "repo_slug": "rimpatch",
   "category": "CI / LINTER",
-  "meta_right": "v2.0.0 · RUST · MIT",
+  "meta_right": "v2.1.0 · RUST · MIT",
   "tagline": "Find RimWorld PatchOperations that no longer resolve, without launching the game.",
   "schematic": "lint",
   "status": "ok",
