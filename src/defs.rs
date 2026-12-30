@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use walkdir::WalkDir;
@@ -33,7 +33,7 @@ pub struct DuplicateDef {
 pub struct DefDatabase {
     pub doc: Document,
     pub root: NodeId,
-    pub sources: HashMap<NodeId, DefSource>,
+    pub sources: BTreeMap<NodeId, DefSource>,
     pub parse_errors: Vec<(Mod, ParseFailure)>,
     pub files_read: usize,
     pub gated_nodes: usize,
@@ -45,7 +45,7 @@ impl DefDatabase {
         Self {
             doc,
             root,
-            sources: HashMap::new(),
+            sources: BTreeMap::new(),
             parse_errors: Vec::new(),
             files_read: 0,
             gated_nodes: 0,

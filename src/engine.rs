@@ -91,7 +91,7 @@ impl Report {
 pub fn check(order: &LoadOrder, version: &str, strict: bool, warnings: bool) -> Report {
     let started = Instant::now();
     let active = order.active_ids();
-    let database = load_defs(&order.mods, &active, version);
+    let mut database = load_defs(&order.mods, &active, version);
 
     let mut def_owners_sets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for source in database.sources.values() {
@@ -180,12 +180,8 @@ pub fn check(order: &LoadOrder, version: &str, strict: bool, warnings: bool) -> 
         .iter()
         .map(|m| m.name.trim().to_ascii_lowercase())
         .collect();
-    let mut ctx = Context::new(
-        database.doc.clone(),
-        database.root,
-        active.clone(),
-        active_names,
-    );
+    let doc = std::mem::replace(&mut database.doc, crate::xml_dom::Document::new_empty());
+    let mut ctx = Context::new(doc, database.root, active.clone(), active_names);
 
     let mut failed_ops: Vec<(usize, FailedOp)> = Vec::new();
     for m in &order.mods {

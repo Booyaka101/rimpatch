@@ -555,3 +555,32 @@ fn locate_vdf_and_version_flag() {
     assert_eq!(code, 0);
     assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn duplicate_defnames_same_relpath_and_line_preserve_deterministic_load_order() {
+    let tmp = TempDir::new().unwrap();
+    let def_xml = "<Defs>\n  <StatDef><defName>SameName</defName></StatDef>\n</Defs>\n";
+    let mod_a = make_mod(
+        &tmp.path().join("ModA"),
+        "Example.First",
+        "First",
+        &[("Shared.xml", def_xml)],
+        &[],
+    );
+    let mod_b = make_mod(
+        &tmp.path().join("ModB"),
+        "Example.Second",
+        "Second",
+        &[("Shared.xml", def_xml)],
+        &[],
+    );
+    let mods = expand_mod_paths(&[mod_a, mod_b]).unwrap();
+    let order = resolve_load_order(mods, None, false);
+    let report = check(&order, "1.6", false, true);
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].mod_id, "Example.First");
+    assert_eq!(
+        report.warnings[0].related,
+        vec!["Example.Second:Defs/Shared.xml:2".to_string()]
+    );
+}

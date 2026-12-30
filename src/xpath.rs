@@ -462,6 +462,7 @@ enum NodeTest {
     Name(String),
     PrefixWildcard(String),
     Node,
+    Container,
     Text,
     Comment,
     ProcessingInstruction(Option<String>),
@@ -628,8 +629,7 @@ impl Parser {
                 }
                 Some(Token::DoubleSlash) => {
                     self.next();
-                    trailing.push(descendant_or_self_step());
-                    trailing.extend(self.parse_relative_steps()?);
+                    push_double_slash_steps(&mut trailing, self.parse_relative_steps()?);
                 }
                 _ => {
                     if predicates.is_empty() {
@@ -694,8 +694,8 @@ impl Parser {
             }
             Some(Token::DoubleSlash) => {
                 self.next();
-                let mut steps = vec![descendant_or_self_step()];
-                steps.extend(self.parse_relative_steps()?);
+                let mut steps = Vec::new();
+                push_double_slash_steps(&mut steps, self.parse_relative_steps()?);
                 Ok(Expr::LocationPath {
                     absolute: true,
                     steps,
@@ -735,8 +735,8 @@ impl Parser {
                 }
                 Some(Token::DoubleSlash) => {
                     self.next();
-                    steps.push(descendant_or_self_step());
-                    steps.push(self.parse_step()?);
+                    let next_step = self.parse_step()?;
+                    push_double_slash_step(&mut steps, next_step);
                 }
                 _ => break,
             }
@@ -846,11 +846,75 @@ fn is_node_type_name(name: &str) -> bool {
     matches!(name, "node" | "text" | "comment" | "processing-instruction")
 }
 
-fn descendant_or_self_step() -> Step {
-    Step {
-        axis: Axis::DescendantOrSelf,
-        test: NodeTest::Node,
-        predicates: Vec::new(),
+fn expr_is_position_sensitive(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(_) | Expr::Neg(_) => true,
+        Expr::FunctionCall { name, args } => {
+            matches!(
+                name.as_str(),
+                "position"
+                    | "last"
+                    | "number"
+                    | "count"
+                    | "sum"
+                    | "floor"
+                    | "ceiling"
+                    | "round"
+                    | "string-length"
+            ) || args.iter().any(expr_is_position_sensitive)
+        }
+        Expr::Binary(op, lhs, rhs) => {
+            matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+            ) || expr_is_position_sensitive(lhs)
+                || expr_is_position_sensitive(rhs)
+        }
+        Expr::Union(lhs, rhs) => expr_is_position_sensitive(lhs) || expr_is_position_sensitive(rhs),
+        Expr::Filter {
+            primary,
+            predicates,
+            trailing,
+        } => {
+            expr_is_position_sensitive(primary)
+                || predicates.iter().any(expr_is_position_sensitive)
+                || trailing
+                    .iter()
+                    .any(|s| s.predicates.iter().any(expr_is_position_sensitive))
+        }
+        Expr::LocationPath { steps, .. } => steps
+            .iter()
+            .any(|s| s.predicates.iter().any(expr_is_position_sensitive)),
+        Expr::Literal(_) => false,
+    }
+}
+
+fn push_double_slash_step(steps: &mut Vec<Step>, mut next: Step) {
+    // Fuse `//child::test[preds]` into `descendant::test[preds]` when predicates do not depend on
+    // sibling position, avoiding allocating all nodes in the document.
+    if next.axis == Axis::Child && !next.predicates.iter().any(expr_is_position_sensitive) {
+        next.axis = Axis::Descendant;
+        steps.push(next);
+    } else {
+        let test = if matches!(next.axis, Axis::Child | Axis::Attribute) {
+            NodeTest::Container
+        } else {
+            NodeTest::Node
+        };
+        steps.push(Step {
+            axis: Axis::DescendantOrSelf,
+            test,
+            predicates: Vec::new(),
+        });
+        steps.push(next);
+    }
+}
+
+fn push_double_slash_steps(steps: &mut Vec<Step>, mut tail: Vec<Step>) {
+    if !tail.is_empty() {
+        let first = tail.remove(0);
+        push_double_slash_step(steps, first);
+        steps.extend(tail);
     }
 }
 
@@ -986,11 +1050,57 @@ fn eval_steps(
     Ok(current)
 }
 
+fn match_simple_predicate(pred: &Expr) -> Option<(bool, &str, &str)> {
+    let Expr::Binary(BinOp::Eq, lhs, rhs) = pred else {
+        return None;
+    };
+    let (path, lit) = match (lhs.as_ref(), rhs.as_ref()) {
+        (
+            Expr::LocationPath {
+                absolute: false,
+                steps,
+            },
+            Expr::Literal(s),
+        )
+        | (
+            Expr::Literal(s),
+            Expr::LocationPath {
+                absolute: false,
+                steps,
+            },
+        ) if steps.len() == 1 && steps[0].predicates.is_empty() => (&steps[0], s.as_str()),
+        _ => return None,
+    };
+    match (path.axis, &path.test) {
+        (Axis::Attribute, NodeTest::Name(name)) => Some((true, name.as_str(), lit)),
+        (Axis::Child, NodeTest::Name(name)) => Some((false, name.as_str(), lit)),
+        _ => None,
+    }
+}
+
 fn filter_by_predicate(
     doc: &Document,
     nodes: Vec<XPathItem>,
     pred: &Expr,
 ) -> Result<Vec<XPathItem>, String> {
+    if let Some((is_attr, name, expected)) = match_simple_predicate(pred) {
+        let mut kept = Vec::new();
+        for item in nodes {
+            let matched = match item {
+                XPathItem::Node(id) if is_attr => doc.attr(id, name) == Some(expected),
+                XPathItem::Node(id) => doc
+                    .children(id)
+                    .iter()
+                    .any(|&cid| doc.tag(cid) == Some(name) && doc.text_equals(cid, expected)),
+                _ => false,
+            };
+            if matched {
+                kept.push(item);
+            }
+        }
+        return Ok(kept);
+    }
+
     let size = nodes.len();
     let mut kept = Vec::new();
     for (idx, item) in nodes.into_iter().enumerate() {
@@ -1205,6 +1315,11 @@ fn collect_descendants(
 fn matches_test(doc: &Document, item: &XPathItem, test: &NodeTest, attr_axis: bool) -> bool {
     match test {
         NodeTest::Node => true,
+        NodeTest::Container => matches!(
+            item,
+            XPathItem::Node(id)
+                if matches!(doc.node(*id).kind, NodeKind::Document | NodeKind::Element { .. })
+        ),
         NodeTest::Text => {
             matches!(item, XPathItem::Node(id) if matches!(doc.node(*id).kind, NodeKind::Text(_)))
         }
@@ -1249,7 +1364,6 @@ fn dedup_document_order(doc: &Document, items: Vec<XPathItem>) -> Vec<XPathItem>
     if items.len() <= 1 {
         return items;
     }
-    let ranks = doc.document_order_ranks();
     let mut seen: HashSet<XPathItem> = HashSet::with_capacity(items.len());
     let mut unique: Vec<XPathItem> = Vec::with_capacity(items.len());
     for item in items {
@@ -1257,30 +1371,47 @@ fn dedup_document_order(doc: &Document, items: Vec<XPathItem>) -> Vec<XPathItem>
             unique.push(item);
         }
     }
-    unique.sort_by(|a, b| {
-        let key_a = item_rank(doc, &ranks, a);
-        let key_b = item_rank(doc, &ranks, b);
-        key_a.cmp(&key_b)
-    });
+    unique.sort_by(|a, b| compare_items(doc, a, b));
     unique
 }
 
-fn item_rank(doc: &Document, ranks: &[usize], item: &XPathItem) -> (usize, u8, usize) {
-    match item {
-        XPathItem::Node(id) => (ranks.get(id.0).copied().unwrap_or(usize::MAX), 0, 0),
-        XPathItem::Attr { owner, name, .. } => {
-            let attr_idx = doc
-                .attrs(*owner)
+fn compare_items(doc: &Document, a: &XPathItem, b: &XPathItem) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (XPathItem::Node(na), XPathItem::Node(nb)) => doc.compare_document_order(*na, *nb),
+        (
+            XPathItem::Attr {
+                owner: oa,
+                name: na,
+                ..
+            },
+            XPathItem::Attr {
+                owner: ob,
+                name: nb,
+                ..
+            },
+        ) => doc.compare_document_order(*oa, *ob).then_with(|| {
+            let pa = doc
+                .attrs(*oa)
                 .iter()
-                .position(|(k, _)| k == name)
+                .position(|(k, _)| k == na)
                 .unwrap_or(usize::MAX);
-            (
-                ranks.get(owner.0).copied().unwrap_or(usize::MAX),
-                1,
-                attr_idx,
-            )
+            let pb = doc
+                .attrs(*ob)
+                .iter()
+                .position(|(k, _)| k == nb)
+                .unwrap_or(usize::MAX);
+            pa.cmp(&pb)
+        }),
+        (XPathItem::Node(na), XPathItem::Attr { owner: ob, .. }) => {
+            doc.compare_document_order(*na, *ob).then(Ordering::Less)
         }
-        XPathItem::Scalar => (usize::MAX, 2, 0),
+        (XPathItem::Attr { owner: oa, .. }, XPathItem::Node(nb)) => {
+            doc.compare_document_order(*oa, *nb).then(Ordering::Greater)
+        }
+        (XPathItem::Scalar, XPathItem::Scalar) => Ordering::Equal,
+        (XPathItem::Scalar, _) => Ordering::Greater,
+        (_, XPathItem::Scalar) => Ordering::Less,
     }
 }
 
@@ -1859,5 +1990,68 @@ mod tests {
 
         let e5 = compile(r#"Defs/ThingDef[not(@Name)]"#).unwrap();
         assert_eq!(evaluate(&doc, &e5, "").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn evaluates_xpath_edge_cases_and_document_order() {
+        let xml = r#"<Defs>
+          <Group>
+            <li id="a1">First</li>
+            <li id="a2">Second</li>
+            <mod>CustomTag</mod>
+          </Group>
+          <Group>
+            <li id="b1">Third</li>
+            <li id="b2">Fourth</li>
+          </Group>
+        </Defs>"#;
+        let doc = Document::parse_str(xml).unwrap();
+
+        // //li[1] picks the 1st li under EACH parent, whereas (//li)[1] picks the 1st li globally.
+        let per_parent = compile("//li[1]").unwrap();
+        assert_eq!(evaluate(&doc, &per_parent, "").unwrap().len(), 2);
+        let global_first = compile("(//li)[1]").unwrap();
+        let gf_items = evaluate(&doc, &global_first, "").unwrap();
+        assert_eq!(gf_items.len(), 1);
+        assert_eq!(
+            doc.attr(gf_items[0].as_element(&doc).unwrap(), "id"),
+            Some("a1")
+        );
+
+        // Reverse axis proximity position: preceding-sibling::li[1] is the immediately preceding li.
+        let prec = compile(r#"//li[@id="a2"]/preceding-sibling::li[1]"#).unwrap();
+        let prec_items = evaluate(&doc, &prec, "").unwrap();
+        assert_eq!(prec_items.len(), 1);
+        assert_eq!(
+            doc.attr(prec_items[0].as_element(&doc).unwrap(), "id"),
+            Some("a1")
+        );
+
+        // Union always returns document order even when written right-to-left.
+        let union = compile(r#"//li[@id="b2"] | //li[@id="a1"]"#).unwrap();
+        let u_items = evaluate(&doc, &union, "").unwrap();
+        assert_eq!(u_items.len(), 2);
+        assert_eq!(
+            doc.attr(u_items[0].as_element(&doc).unwrap(), "id"),
+            Some("a1")
+        );
+        assert_eq!(
+            doc.attr(u_items[1].as_element(&doc).unwrap(), "id"),
+            Some("b2")
+        );
+
+        // Element named `mod` vs arithmetic `mod` operator disambiguation.
+        let mod_el = compile(r#"Defs/Group[mod="CustomTag" and count(li) mod 2 = 0]"#).unwrap();
+        assert_eq!(evaluate(&doc, &mod_el, "").unwrap().len(), 1);
+
+        // Empty nodeset compared with != must be false per XPath 1.0 section 3.4.
+        let empty_ne = compile(r#"Defs/Group[missing != "x"]"#).unwrap();
+        assert_eq!(evaluate(&doc, &empty_ne, "").unwrap().len(), 0);
+
+        // Core string functions.
+        let str_fn =
+            compile(r#"//li[starts-with(normalize-space(.), "Sec") and string-length(.) = 6]"#)
+                .unwrap();
+        assert_eq!(evaluate(&doc, &str_fn, "").unwrap().len(), 1);
     }
 }

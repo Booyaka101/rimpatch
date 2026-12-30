@@ -3,7 +3,7 @@ use std::fmt;
 
 use xmlparser::{ElementEnd, Token, Tokenizer};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub usize);
 
 #[derive(Debug, Clone)]
@@ -420,6 +420,22 @@ impl Document {
         out
     }
 
+    /// Zero-allocation check whether an element's XPath string-value equals `expected`.
+    pub fn text_equals(&self, id: NodeId, expected: &str) -> bool {
+        let children = &self.nodes[id.0].children;
+        match children.as_slice() {
+            [] => expected.is_empty(),
+            [only] => match &self.nodes[only.0].kind {
+                NodeKind::Text(s) => s == expected,
+                NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => {
+                    expected.is_empty()
+                }
+                _ => self.iter_text(id) == expected,
+            },
+            _ => self.iter_text(id) == expected,
+        }
+    }
+
     pub fn text_of(&self, id: Option<NodeId>) -> String {
         match id {
             Some(nid) => self.iter_text(nid).trim().to_string(),
@@ -692,19 +708,48 @@ impl Document {
         }
     }
 
-    /// Assign a 0-based document-order rank to every reachable node in the document.
-    pub fn document_order_ranks(&self) -> Vec<usize> {
-        let mut ranks = vec![usize::MAX; self.nodes.len()];
-        let mut next_rank = 0usize;
-        let mut stack = vec![self.root_doc];
-        while let Some(id) = stack.pop() {
-            ranks[id.0] = next_rank;
-            next_rank += 1;
-            for &child in self.nodes[id.0].children.iter().rev() {
-                stack.push(child);
+    /// Compare two nodes in document order in O(tree depth), without scanning the document.
+    pub fn compare_document_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if a == b {
+            return Ordering::Equal;
+        }
+        let mut path_a = Vec::with_capacity(8);
+        let mut cur = Some(a);
+        while let Some(id) = cur {
+            path_a.push(id);
+            cur = self.nodes[id.0].parent;
+        }
+        path_a.reverse();
+
+        let mut path_b = Vec::with_capacity(8);
+        let mut cur = Some(b);
+        while let Some(id) = cur {
+            path_b.push(id);
+            cur = self.nodes[id.0].parent;
+        }
+        path_b.reverse();
+
+        let min_len = path_a.len().min(path_b.len());
+        for i in 0..min_len {
+            if path_a[i] != path_b[i] {
+                if i == 0 {
+                    return path_a[0].0.cmp(&path_b[0].0);
+                }
+                let parent = path_a[i - 1];
+                let children = &self.nodes[parent.0].children;
+                let pos_a = children
+                    .iter()
+                    .position(|&c| c == path_a[i])
+                    .unwrap_or(usize::MAX);
+                let pos_b = children
+                    .iter()
+                    .position(|&c| c == path_b[i])
+                    .unwrap_or(usize::MAX);
+                return pos_a.cmp(&pos_b);
             }
         }
-        ranks
+        path_a.len().cmp(&path_b.len())
     }
 }
 
