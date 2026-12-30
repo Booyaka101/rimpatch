@@ -3,6 +3,26 @@
 All notable changes to rimpatch are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 2.1.0 - 2026-12-30
+
+### Added
+
+- Version-scoped `About.xml` resolution for `<modDependenciesByVersion>`,
+  `<loadAfterByVersion>`, `<forceLoadAfterByVersion>`, `<loadBeforeByVersion>`, and
+  `<forceLoadBeforeByVersion>` matching RimWorld's `Verse.ModMetaData` precedence: an
+  explicit `<vX.Y>` block (including an empty `<v1.6 />`) overrides the corresponding
+  unversioned tag for that version.
+- `<alternativePackageIds>` support on `<modDependencies>` entries so alternate or forked
+  package IDs satisfy missing-dependency checks, link load-order edges, and resolve in
+  `--repo` sibling discovery.
+
+### Fixed
+
+- Stopped globbing `<modDependenciesByVersion>/*/li` across every game version, which
+  pulled obsolete legacy dependencies (such as 1.4/1.5 `HugsLib`) into 1.6 and 1.7 checks.
+- Read `ModsConfig.xml` before `--repo` sibling resolution so the detected game version
+  drives both sibling dependency lookup and load-order resolution.
+
 ## 2.0.0 - 2026-12-30
 
 ### Changed
