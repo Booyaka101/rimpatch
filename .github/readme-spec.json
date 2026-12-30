@@ -2,26 +2,26 @@
   "title": "rimpatch",
   "repo_slug": "rimpatch",
   "category": "CI / LINTER",
-  "meta_right": "v1.2.0 · PYTHON 3.11+ · MIT",
+  "meta_right": "v2.0.0 · RUST · MIT",
   "tagline": "Find RimWorld PatchOperations that no longer resolve, without launching the game.",
   "schematic": "lint",
   "status": "ok",
   "metrics": [
     [
       "OPERATIONS",
-      "12 + FindMod"
+      "12 + FindMod + CE/VEF"
     ],
     [
       "CE 1.6 CORPUS",
       "2,830 ops, 0 findings"
     ],
     [
-      "DEPENDENCIES",
-      "lxml, click"
+      "BINARY",
+      "Single static Rust CLI"
     ],
     [
-      "RUNTIME",
-      "Python 3.11+"
+      "PLATFORMS",
+      "Win / Linux / macOS"
     ]
   ],
   "buttons": [
@@ -30,10 +30,10 @@
       "primary": true
     },
     {
-      "label": "PYPI PACKAGE"
+      "label": "RELEASES"
     },
     {
-      "label": "RELEASE v1.2.0"
+      "label": "GITHUB ACTION"
     }
   ],
   "pipeline": [
@@ -96,10 +96,10 @@
         "tone": "neutral"
       },
       {
-        "label": "Eval rate (46k defs)",
-        "pct": 0.5,
-        "value": "~50 ops / sec",
-        "tone": "neutral"
+        "label": "Baseline parity",
+        "pct": 1.0,
+        "value": "43/47 exact (+4 lib msgs)",
+        "tone": "forest"
       }
     ]
   },
@@ -132,7 +132,7 @@
       },
       {
         "kind": "out",
-        "text": "1401 findings in 96 files (1459 operations checked, 4.3s)"
+        "text": "1401 findings in 96 files (1459 operations checked, 0.2s)"
       }
     ]
   },

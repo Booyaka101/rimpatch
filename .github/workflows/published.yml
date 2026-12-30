@@ -1,7 +1,7 @@
 name: Published artifacts
 
 # Exercises what a stranger actually consumes: the released action tag and the
-# published package, rather than the working tree.
+# frozen 1.2.0 legacy PyPI package, rather than the working tree.
 on:
   push:
     branches: [main]
@@ -14,12 +14,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Clean run via the released action
+      - name: Clean run via the released v1 action
         uses: Booyaka101/rimpatch@v1
         with:
           repo: tests/fixtures/patcher
           mods: tests/fixtures/base
-      - name: Findings run via the released action
+      - name: Findings run via the released v1 action
         id: broken
         continue-on-error: true
         uses: Booyaka101/rimpatch@v1
@@ -33,24 +33,7 @@ jobs:
             echo "expected 1 finding, got ${{ steps.broken.outputs.findings }}"; exit 1
           fi
 
-  action-from-pypi:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Read version from pyproject.toml
-        id: pkg
-        run: python -c "import os, pathlib, tomllib; v = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write(f'version={v}\n')"
-      - name: Released action installing the published package
-        uses: Booyaka101/rimpatch@v1
-        with:
-          repo: tests/fixtures/patcher
-          mods: tests/fixtures/base
-          version: ${{ steps.pkg.outputs.version }}
-
-  package-from-pypi:
+  legacy-pypi-frozen:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -61,11 +44,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Read version from pyproject.toml
-        id: pkg
-        run: python -c "import os, pathlib, tomllib; v = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write(f'version={v}\n')"
-      - name: pip install rimpatch
-        run: python -m pip install "rimpatch==${{ steps.pkg.outputs.version }}"
+      - name: pip install frozen rimpatch 1.2.0
+        run: python -m pip install "rimpatch==1.2.0"
       - name: It runs and reports the expected finding
         shell: bash
         env:

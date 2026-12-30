@@ -43,11 +43,13 @@ inputs:
     required: false
     default: "true"
   version:
-    description: Version of the rimpatch package to install, for example 1.0.0.
+    description: >-
+      Version of rimpatch to install. Empty installs the latest GitHub Release binary;
+      "local" builds from this checkout; pins starting with 1. fall back to frozen PyPI.
     required: false
     default: ""
   python-version:
-    description: Python version to set up.
+    description: Legacy input kept for 1.x PyPI fallback compatibility. Ignored for Rust 2.x binaries.
     required: false
     default: "3.12"
 
@@ -62,19 +64,69 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
-      with:
-        python-version: ${{ inputs.python-version }}
-
     - name: Install rimpatch
       shell: bash
+      env:
+        RIMPATCH_INSTALL_VERSION: ${{ inputs.version }}
       run: |
-        if [ -f "${{ github.action_path }}/pyproject.toml" ] && [ -z "${{ inputs.version }}" ]; then
-          python -m pip install --disable-pip-version-check "${{ github.action_path }}"
-        elif [ -n "${{ inputs.version }}" ]; then
-          python -m pip install --disable-pip-version-check "rimpatch==${{ inputs.version }}"
+        set -euo pipefail
+        bindir="${RUNNER_TEMP}/rimpatch-bin"
+        mkdir -p "${bindir}"
+        case "${RUNNER_OS:-Linux}" in
+          Windows) asset="rimpatch.exe"; dest="${bindir}/rimpatch.exe" ;;
+          macOS)   asset="rimpatch-macos-aarch64"; dest="${bindir}/rimpatch" ;;
+          *)       asset="rimpatch-linux-x86_64"; dest="${bindir}/rimpatch" ;;
+        esac
+
+        if [ "${RIMPATCH_INSTALL_VERSION}" = "local" ]; then
+          cargo build --release --locked --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml"
+          if [ "${RUNNER_OS:-Linux}" = "Windows" ]; then
+            cp "${GITHUB_ACTION_PATH}/target/release/rimpatch.exe" "${dest}"
+          else
+            cp "${GITHUB_ACTION_PATH}/target/release/rimpatch" "${dest}"
+            chmod +x "${dest}"
+          fi
+          echo "${bindir}" >> "${GITHUB_PATH}"
+        elif [[ "${RIMPATCH_INSTALL_VERSION}" =~ ^v?1\. ]]; then
+          spec="rimpatch==${RIMPATCH_INSTALL_VERSION#v}"
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null 2>&1 && "$c" -m pip --version >/dev/null 2>&1; then
+              py="$c"
+              break
+            fi
+          done
+          if [ -z "${py}" ]; then
+            echo "::error::legacy PyPI 1.x fallback requires python with pip"
+            exit 1
+          fi
+          "${py}" -m pip install --disable-pip-version-check "${spec}"
         else
-          python -m pip install --disable-pip-version-check rimpatch
+          if [ -z "${RIMPATCH_INSTALL_VERSION}" ]; then
+            base_url="https://github.com/Booyaka101/rimpatch/releases/latest/download"
+          else
+            tag="${RIMPATCH_INSTALL_VERSION}"
+            case "${tag}" in v*) ;; *) tag="v${tag}" ;; esac
+            base_url="https://github.com/Booyaka101/rimpatch/releases/download/${tag}"
+          fi
+          curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${asset}" -o "${dest}"
+          curl -fsSL --retry 3 --retry-delay 2 "${base_url}/SHA256SUMS.txt" -o "${bindir}/SHA256SUMS.txt"
+          expected="$(awk -v f="${asset}" '{sub(/\r$/, ""); sub(/^\*/, "", $2); if ($2 == f) print $1}' "${bindir}/SHA256SUMS.txt" | head -n1)"
+          if [ -z "${expected}" ]; then
+            echo "::error::${asset} not found in SHA256SUMS.txt"
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "${dest}" | awk '{print $1}')"
+          else
+            actual="$(shasum -a 256 "${dest}" | awk '{print $1}')"
+          fi
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::checksum mismatch for ${asset}: expected ${expected}, got ${actual}"
+            exit 1
+          fi
+          chmod +x "${dest}" || true
+          echo "${bindir}" >> "${GITHUB_PATH}"
         fi
 
     - name: Run rimpatch
@@ -94,8 +146,10 @@ runs:
         RIMPATCH_WARNINGS: ${{ inputs.warnings }}
         RIMPATCH_FAIL: ${{ inputs.fail-on-findings }}
       run: |
+        set -euo pipefail
         args=(check --repo "$RIMPATCH_REPO")
         while IFS= read -r line; do
+          line="${line%$'\r'}"
           if [ -n "$line" ]; then args+=(--mods "$line"); fi
         done <<< "$RIMPATCH_MODS"
         if [ -n "$RIMPATCH_GAME" ]; then args+=(--game "$RIMPATCH_GAME"); fi
@@ -106,13 +160,25 @@ runs:
         if [ "$RIMPATCH_WARNINGS" = "false" ]; then args+=(--no-warnings); fi
 
         report="$RUNNER_TEMP/rimpatch-report.json"
+        rm -f -- "$report"
         status=0
         rimpatch "${args[@]}" --format json --exit-zero > "$report" || status=$?
         if [ "$status" -gt 1 ]; then
           echo "::error::rimpatch could not run, see the message above"
           exit "$status"
         fi
-        count=$(python -c "import json,sys;print(len(json.load(open(sys.argv[1]))['findings']))" "$report")
+        if command -v jq >/dev/null 2>&1; then
+          count="$(jq -r '.summary.findings' "$report")"
+        else
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null 2>&1 && "$c" -c "import sys" >/dev/null 2>&1; then
+              py="$c"
+              break
+            fi
+          done
+          count="$("${py}" -c "import json,sys;print(len(json.load(open(sys.argv[1], encoding='utf-8'))['findings']))" "$report")"
+        fi
         {
           echo "report=$report"
           echo "findings=$count"

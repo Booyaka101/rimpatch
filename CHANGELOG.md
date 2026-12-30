@@ -3,6 +3,31 @@
 All notable changes to rimpatch are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 2.0.0 - 2026-12-30
+
+### Changed
+
+- Ported `rimpatch` from Python (`lxml`, `click`) to a single static pure-Rust binary
+  (`edition = "2021"`, MSRV `1.85`, MIT), eliminating Python and C/libxml2 runtime
+  dependencies.
+- Replaced `lxml` with a pure-Rust arena XML DOM (UTF-8 BOM support, exact 1-based line
+  tracking for nodes and parse errors, entity unescaping, and indented XML rendering) and
+  a full XPath 1.0 parser and evaluator with O(depth) document-order comparison,
+  descendant step fusion, and zero-allocation fast paths for common RimWorld predicates.
+- Updated `action.yml` to download verified Rust release binaries (`SHA256SUMS.txt`),
+  support `version: local` source builds, and retain legacy `1.x` PyPI fallback.
+- Replaced Python CI and PyPI release workflows with cross-platform Rust CI and GitHub
+  Release workflows publishing `rimpatch.exe`, `rimpatch-linux-x86_64`,
+  `rimpatch-macos-aarch64`, and `SHA256SUMS.txt`. PyPI remains frozen at `1.2.0` and the
+  floating `v1` action tag is untouched.
+
+### Fixed
+
+- Normalized Windows registry `SteamPath` forward slashes before deduplicating Steam
+  library paths in `rimpatch where` and auto-discovery.
+- Preserved deterministic load-order tie-breaking for duplicate `defName` warnings when
+  two mods share the same relative file path and line number.
+
 ## 1.2.0 - 2026-12-20
 
 ### Added
