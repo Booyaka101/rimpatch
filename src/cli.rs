@@ -8,8 +8,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::baseline;
 use crate::diagnose::write_synthesized_fixes;
 use crate::discover::{
-    discover_game_mods, expand_mod_paths, find_sibling_dependencies, game_version, is_mod_dir,
-    read_mod, read_mods_config, resolve_load_order, LoadOrder, Mod,
+    discover_game_mods, expand_mod_paths, find_sibling_dependencies_for_version, game_version,
+    game_version_iter, is_mod_dir, read_mod, read_mods_config, resolve_load_order_for_version,
+    LoadOrder, Mod,
 };
 use crate::engine::{check as run_check, write_priors};
 use crate::errors::RimpatchError;
@@ -162,6 +163,13 @@ fn build_load_order(
     let mut mods: Vec<Mod> = Vec::new();
 
     let config_path = resolve_mods_config(args.mods_config.as_deref(), &mut notes)?;
+    let (active, config_version) = match config_path {
+        Some(ref cfg) => {
+            let (act, ver) = read_mods_config(cfg)?;
+            (Some(act), ver)
+        }
+        None => (None, None),
+    };
 
     let mut repo = args.repo.clone();
     if repo.is_none() && args.mod_paths.is_empty() {
@@ -203,9 +211,17 @@ fn build_load_order(
             )));
         }
         let subject = read_mod(repo_dir);
+        let repo_version = args.game_version.clone().unwrap_or_else(|| {
+            game_version_iter(
+                game.as_deref(),
+                config_version.as_deref(),
+                mods.iter().chain(std::iter::once(&subject)),
+            )
+        });
         let mut already: HashSet<String> = mods.iter().map(Mod::key).collect();
         already.insert(subject.key());
-        let (resolved, unresolved) = find_sibling_dependencies(repo_dir, &subject, &mut already);
+        let (resolved, unresolved) =
+            find_sibling_dependencies_for_version(repo_dir, &subject, &mut already, &repo_version);
         mods.extend(resolved);
         mods.push(subject);
         for name in unresolved {
@@ -225,19 +241,12 @@ fn build_load_order(
         ));
     }
 
-    let (active, config_version) = match config_path {
-        Some(ref cfg) => {
-            let (act, ver) = read_mods_config(cfg)?;
-            (Some(act), ver)
-        }
-        None => (None, None),
-    };
-
-    let order = resolve_load_order(mods, active.as_deref(), !args.no_auto_order);
     let version = args
         .game_version
         .clone()
-        .unwrap_or_else(|| game_version(game.as_deref(), config_version.as_deref(), &order.mods));
+        .unwrap_or_else(|| game_version(game.as_deref(), config_version.as_deref(), &mods));
+    let order =
+        resolve_load_order_for_version(mods, active.as_deref(), !args.no_auto_order, &version);
 
     for package_id in &order.duplicates {
         notes.push(format!(
