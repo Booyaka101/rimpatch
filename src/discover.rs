@@ -281,24 +281,24 @@ pub fn is_mod_dir(path: &Path) -> bool {
     about_path(path).is_some()
 }
 
-fn find_child_ci(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
+fn iter_children_ci<'a>(
+    doc: &'a Document,
+    parent: NodeId,
+    tag: &'a str,
+) -> impl Iterator<Item = NodeId> + 'a {
     doc.children(parent)
         .iter()
         .copied()
-        .find(|&cid| doc.tag(cid).is_some_and(|t| t.eq_ignore_ascii_case(tag)))
+        .filter(move |&cid| doc.tag(cid).is_some_and(|t| t.eq_ignore_ascii_case(tag)))
 }
 
-fn children_ci(doc: &Document, parent: NodeId, tag: &str) -> Vec<NodeId> {
-    doc.children(parent)
-        .iter()
-        .copied()
-        .filter(|&cid| doc.tag(cid).is_some_and(|t| t.eq_ignore_ascii_case(tag)))
-        .collect()
+fn find_child_ci(doc: &Document, parent: NodeId, tag: &str) -> Option<NodeId> {
+    iter_children_ci(doc, parent, tag).next()
 }
 
 fn li_package_ids(doc: &Document, holder: NodeId) -> Vec<String> {
     let mut found = Vec::new();
-    for item in children_ci(doc, holder, "li") {
+    for item in iter_children_ci(doc, holder, "li") {
         let value = doc.text_of(Some(item));
         if !value.is_empty() {
             found.push(normalise_package_id(&value));
@@ -309,7 +309,7 @@ fn li_package_ids(doc: &Document, holder: NodeId) -> Vec<String> {
 
 fn parse_id_list(doc: &Document, parent: NodeId, tag: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for holder in children_ci(doc, parent, tag) {
+    for holder in iter_children_ci(doc, parent, tag) {
         found.extend(li_package_ids(doc, holder));
     }
     found
@@ -317,7 +317,7 @@ fn parse_id_list(doc: &Document, parent: NodeId, tag: &str) -> Vec<String> {
 
 fn parse_dependencies_holder(doc: &Document, holder: NodeId) -> Vec<Dependency> {
     let mut dependencies = Vec::new();
-    for item in children_ci(doc, holder, "li") {
+    for item in iter_children_ci(doc, holder, "li") {
         let dep_id = doc.text_of(find_child_ci(doc, item, "packageId"));
         if dep_id.is_empty() {
             continue;
@@ -347,7 +347,7 @@ where
     F: FnMut(&Document, NodeId) -> Vec<T>,
 {
     let mut map: HashMap<String, Vec<T>> = HashMap::new();
-    for holder in children_ci(doc, root, holder_tag) {
+    for holder in iter_children_ci(doc, root, holder_tag) {
         for ver_node in doc.child_elements(holder) {
             let Some(ver_tag) = doc.tag(ver_node) else {
                 continue;
@@ -414,15 +414,13 @@ pub fn read_mod(path: &Path) -> Mod {
         None
     };
 
-    let versions: Vec<String> = children_ci(&doc, root, "supportedVersions")
-        .into_iter()
-        .flat_map(|holder| children_ci(&doc, holder, "li"))
+    let versions: Vec<String> = iter_children_ci(&doc, root, "supportedVersions")
+        .flat_map(|holder| iter_children_ci(&doc, holder, "li"))
         .map(|n| doc.text_of(Some(n)))
         .filter(|s| !s.is_empty())
         .collect();
 
-    let dependencies: Vec<Dependency> = children_ci(&doc, root, "modDependencies")
-        .into_iter()
+    let dependencies: Vec<Dependency> = iter_children_ci(&doc, root, "modDependencies")
         .flat_map(|holder| parse_dependencies_holder(&doc, holder))
         .collect();
     let dependencies_by_version = parse_by_version(

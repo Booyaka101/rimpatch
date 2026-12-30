@@ -61,29 +61,10 @@ fn make_mod(
     defs: &[(&str, &str)],
     patches: &[(&str, &str)],
 ) -> PathBuf {
-    fs::create_dir_all(root.join("About")).unwrap();
-    fs::write(
-        root.join("About").join("About.xml"),
-        format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModMetaData><packageId>{package_id}</packageId><name>{name}</name></ModMetaData>\n"
-        ),
-    )
-    .unwrap();
-    if !defs.is_empty() {
-        let defs_dir = root.join("Defs");
-        fs::create_dir_all(&defs_dir).unwrap();
-        for (fname, body) in defs {
-            fs::write(defs_dir.join(fname), body).unwrap();
-        }
-    }
-    if !patches.is_empty() {
-        let patches_dir = root.join("Patches");
-        fs::create_dir_all(&patches_dir).unwrap();
-        for (fname, body) in patches {
-            fs::write(patches_dir.join(fname), body).unwrap();
-        }
-    }
-    root.to_path_buf()
+    let about_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModMetaData><packageId>{package_id}</packageId><name>{name}</name></ModMetaData>\n"
+    );
+    make_mod_with_about(root, &about_xml, defs, patches)
 }
 
 fn fake_install(root: &Path) -> PathBuf {
@@ -880,6 +861,76 @@ fn alternative_package_ids_satisfy_order_and_resolve_siblings() {
         find_sibling_dependencies_for_version(&consumer_dir, &consumer, &mut already, "1.6");
     assert!(resolved_again.is_empty());
     assert!(unresolved_again.is_empty());
+
+    // When both primary and alternative siblings exist, primary packageId is preferred.
+    let both_ws = tmp.path().join("both_ws");
+    let both_consumer = make_mod_with_about(
+        &both_ws.join("Consumer"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Consumer</name>
+  <packageId>example.consumer</packageId>
+  <modDependencies>
+    <li>
+      <packageId>orig.framework</packageId>
+      <alternativePackageIds><li>fork.framework</li></alternativePackageIds>
+    </li>
+  </modDependencies>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+    let _primary_sib = make_mod(
+        &both_ws.join("Orig"),
+        "orig.framework",
+        "Original Framework",
+        &[],
+        &[],
+    );
+    let _alt_sib = make_mod(
+        &both_ws.join("Fork"),
+        "fork.framework",
+        "Fork Framework",
+        &[],
+        &[],
+    );
+    let both_mod = read_mod(&both_consumer);
+    let mut both_already = HashSet::from([both_mod.key()]);
+    let (both_resolved, both_unresolved) =
+        find_sibling_dependencies_for_version(&both_consumer, &both_mod, &mut both_already, "1.6");
+    assert!(both_unresolved.is_empty());
+    assert_eq!(both_resolved.len(), 1);
+    assert_eq!(both_resolved[0].package_id, "orig.framework");
+
+    // Mods without *ByVersion blocks preserve unversioned v2.0.0 behavior across versions.
+    let plain_dir = make_mod_with_about(
+        &tmp.path().join("Plain"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Plain</name>
+  <packageId>example.plain</packageId>
+  <modDependencies><li><packageId>req.one</packageId></li></modDependencies>
+  <loadAfter><li>after.one</li></loadAfter>
+  <forceLoadAfter><li>force.after.one</li></forceLoadAfter>
+  <loadBefore><li>before.one</li></loadBefore>
+  <forceLoadBefore><li>force.before.one</li></forceLoadBefore>
+</ModMetaData>"#,
+        &[],
+        &[],
+    );
+    let plain = read_mod(&plain_dir);
+    for ver in ["1.5", "1.6", "1.7"] {
+        assert_eq!(plain.effective_dependencies(ver).len(), 1);
+        assert_eq!(plain.effective_dependencies(ver)[0].package_id, "req.one");
+        assert_eq!(
+            plain.effective_load_after(ver),
+            vec!["after.one", "force.after.one"]
+        );
+        assert_eq!(
+            plain.effective_load_before(ver),
+            vec!["before.one", "force.before.one"]
+        );
+    }
 
     // End-to-end CLI --repo resolves the fork sibling and passes with 0 findings.
     let (code, stdout, stderr) = run_cli(
