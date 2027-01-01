@@ -3,6 +3,35 @@
 All notable changes to rimpatch are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 2.2.0 - 2027-01-01
+
+### Added
+
+- Native `--format sarif` (SARIF 2.1.0) output for GitHub Code Scanning, declaring all 5
+  error rules (`no-match`, `bad-xpath`, `bad-operation`, `unknown-operation`, `parse-error`)
+  and all 5 warning rules (`duplicate-defname`, `patch-root`, `dead-operation`,
+  `mod-metadata`, `missing-dependency`) when warnings are enabled, plus dynamic fallback
+  descriptors for any unrecognized finding kind.
+- Deterministic FNV-1a 64-bit `partialFingerprints.primaryLocationLineHash` derived from
+  `baseline::fingerprint(finding)`, repo-relative `artifactLocation.uri` values, 1-based
+  `region.startLine`, detailed `message.text`, and `properties` (`mod`, `opClass`, `xpath`,
+  `chain`, `skippedCount`).
+- Optional `sarif-file` input and `sarif` output on the composite GitHub Action in
+  `action.yml`, ready for `github/codeql-action/upload-sarif`.
+
+### Fixed
+
+- Resolved macOS `.app` bundle `Data/` and `Version.txt` paths (`Contents/Resources/...`,
+  `Contents/...`, and nested `RimWorldMac.app/Contents/...`) via `resolve_data_dir()` and
+  `resolve_version_file()` in `looks_like_game()`, `discover_game_mods()`, and
+  `game_version_iter()`, and updated the missing-data error message to mention
+  `RimWorld.exe`, `RimWorldWin64.exe`, and `RimWorldMac.app`.
+- Extended Linux/Steam Deck `ModsConfig.xml` discovery to scan Proton
+  `steamapps/compatdata/294100/pfx/drive_c/users/steamuser/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config`
+  across every library returned by `steam_libraries()` (covering `~/.local/share/Steam`,
+  Flatpak Steam, and SD-card libraries from `libraryfolders.vdf`), deduplicated across
+  symlinked Steam roots even before `compatdata` exists.
+
 ## 2.1.0 - 2026-12-30
 
 ### Added

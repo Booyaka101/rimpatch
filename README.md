@@ -197,8 +197,8 @@ jobs:
           repo: .
 ```
 
-Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`, `baseline`, `strict`, `warnings`, `fail-on-findings`, `version` (empty for latest GitHub Release, `local` to build from source, or `1.x` for the frozen PyPI fallback), `python-version` (legacy input kept for `1.x` compatibility).
-Outputs: `findings` (count) and `report` (path to the JSON report).
+Inputs: `repo`, `mods` (one path per line), `game`, `mods-config`, `game-version`, `baseline`, `strict`, `warnings`, `fail-on-findings`, `sarif-file` (optional path for SARIF 2.1.0 output), `version` (empty for latest GitHub Release, `local` to build from source, or `1.x` for the frozen PyPI fallback), `python-version` (legacy input kept for `1.x` compatibility).
+Outputs: `findings` (count), `report` (path to the JSON report), and `sarif` (path to the SARIF 2.1.0 report when `sarif-file` is set).
 
 Without a RimWorld install on the runner, vanilla defs are absent, so operations targeting Core will legitimately report as unresolved. Either check out the mods you patch as siblings, or scope the action to a mod that only patches other mods.
 
@@ -241,7 +241,7 @@ Verified against Combat Extended's real `Patches` tree on RimWorld 1.6 with all 
 | `--mods-config PATH` | Take the active list and order from a `ModsConfig.xml`, or `auto` to find it |
 | `--no-auto-order` | Use the order given instead of the mods' declared rules |
 | `--game-version 1.6` | Version used for `LoadFolders` and version subfolders |
-| `--format text\|json\|github` | Output format |
+| `--format text\|json\|github\|sarif` | Output format |
 | `--strict` | Also report operations whose `<success>` mode hides the failure |
 | `--no-warnings` | Hide warnings |
 | `--exit-zero` | Always exit 0 |
@@ -323,7 +323,7 @@ Findings set the exit code. Kinds: `no-match`, `bad-xpath` (the xpath does not p
 
 Warnings never affect the exit code and are hidden with `--no-warnings`: duplicate defNames across active mods, a patch file whose root is not `<Patch>`, a `PatchOperationSequence` with an empty `<operations>` list, unreadable `About.xml`.
 
-Output formats: `--format text` (default), `--format json` for tooling, `--format github` for annotations:
+Output formats: `--format text` (default), `--format json` for tooling, `--format github` for inline annotations, and `--format sarif` for SARIF 2.1.0 Code Scanning (upload with `github/codeql-action/upload-sarif` via the action's `sarif-file` input and `sarif` output):
 
 ```text
 ::error file=Patches/Core/Stats/Stats.xml,line=6,title=PatchOperationAdd::matched 0 nodes%0Axpath: Defs/StatDef[defName="Flammability"]%0A...
