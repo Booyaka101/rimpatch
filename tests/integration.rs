@@ -1385,6 +1385,31 @@ fn linux_multi_library_proton_config_candidates() {
     // Every candidate appears exactly once.
     let unique: HashSet<&PathBuf> = candidates.iter().collect();
     assert_eq!(unique.len(), candidates.len());
+
+    // Symlinked ~/.steam/steam pointing to ~/.local/share/Steam deduplicates before compatdata exists.
+    #[cfg(unix)]
+    {
+        let link = home.join(".steam").join("steam");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&local_steam, &link).unwrap();
+        let sym_libs = locate::steam_libraries_from(&locate::linux_steam_roots_for(&home));
+        let sym_candidates = locate::linux_config_candidates(&home, &sym_libs);
+        let tail_depth = proton_tail.components().count();
+        let matches = sym_candidates
+            .iter()
+            .filter(|p| {
+                p.ends_with(&proton_tail)
+                    && p.ancestors()
+                        .nth(tail_depth)
+                        .and_then(|root| fs::canonicalize(root).ok())
+                        == fs::canonicalize(&local_steam).ok()
+            })
+            .count();
+        assert_eq!(
+            matches, 1,
+            "expected symlinked Steam root once: {sym_candidates:?}"
+        );
+    }
 }
 
 #[test]

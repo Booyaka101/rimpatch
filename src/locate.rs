@@ -142,17 +142,23 @@ pub fn linux_config_candidates(home: &Path, libraries: &[PathBuf]) -> Vec<PathBu
         home.join(".config").join("RimWorld").join("Config"),
     ];
     let mut seen: HashSet<String> = candidates.iter().map(|p| path_dedup_key(p)).collect();
-    let mut push_unique = |path: PathBuf| {
+    // Deduplicate on the library root too so symlinked roots collapse before compatdata exists.
+    let mut seen_libs: HashSet<String> = HashSet::new();
+    let proton_rel = proton_config_rel();
+    let mut push_lib = |library: &Path| {
+        if !seen_libs.insert(path_dedup_key(library)) {
+            return;
+        }
+        let path = library.join(&proton_rel);
         if seen.insert(path_dedup_key(&path)) {
             candidates.push(path);
         }
     };
-    let proton_rel = proton_config_rel();
     for library in libraries {
-        push_unique(library.join(&proton_rel));
+        push_lib(library);
     }
     // Keep default ~/.steam/steam in the search list even when not present on disk.
-    push_unique(home.join(".steam").join("steam").join(&proton_rel));
+    push_lib(&home.join(".steam").join("steam"));
     candidates
 }
 
