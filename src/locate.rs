@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::xmlutil::find_path;
+
 pub const APP_ID: &str = "294100";
 pub const GAME_ENV: &str = "RIMWORLD_DIR";
 pub const CONFIG_ENV: &str = "RIMWORLD_CONFIG_DIR";
@@ -50,6 +52,110 @@ pub fn home_dir() -> PathBuf {
     }
 }
 
+const GAME_CONTENT_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Contents", "Resources"],
+    &["Contents"],
+    &["RimWorldMac.app", "Contents", "Resources"],
+    &["RimWorldMac.app", "Contents"],
+];
+
+fn resolve_game_entry(
+    game_dir: &Path,
+    leaf: &str,
+    accept: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    for prefix in GAME_CONTENT_PREFIXES {
+        let mut parent = game_dir.to_path_buf();
+        let mut ok = true;
+        for segment in *prefix {
+            match find_path(&parent, segment) {
+                Some(next) if next.is_dir() => parent = next,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            if let Some(found) = find_path(&parent, leaf).filter(|p| accept(p)) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_data_dir(game_dir: &Path) -> Option<PathBuf> {
+    resolve_game_entry(game_dir, "Data", Path::is_dir)
+}
+
+pub fn resolve_version_file(game_dir: &Path) -> Option<PathBuf> {
+    resolve_game_entry(game_dir, "Version.txt", Path::is_file)
+}
+
+pub fn linux_steam_roots_for(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".steam").join("steam"),
+        home.join(".steam").join("root"),
+        home.join(".local").join("share").join("Steam"),
+        home.join(".var")
+            .join("app")
+            .join("com.valvesoftware.Steam")
+            .join(".local")
+            .join("share")
+            .join("Steam"),
+    ]
+}
+
+fn proton_config_rel() -> PathBuf {
+    Path::new("steamapps")
+        .join("compatdata")
+        .join(APP_ID)
+        .join("pfx")
+        .join("drive_c")
+        .join("users")
+        .join("steamuser")
+        .join("AppData")
+        .join("LocalLow")
+        .join("Ludeon Studios")
+        .join("RimWorld by Ludeon Studios")
+        .join("Config")
+}
+
+fn path_dedup_key(path: &Path) -> String {
+    let normalized = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalized
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+pub fn linux_config_candidates(home: &Path, libraries: &[PathBuf]) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        home.join(".config")
+            .join("unity3d")
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Config"),
+        home.join(".config").join("RimWorld").join("Config"),
+    ];
+    let mut seen: HashSet<String> = candidates.iter().map(|p| path_dedup_key(p)).collect();
+    let mut push_unique = |path: PathBuf| {
+        if seen.insert(path_dedup_key(&path)) {
+            candidates.push(path);
+        }
+    };
+    let proton_rel = proton_config_rel();
+    for library in libraries {
+        push_unique(library.join(&proton_rel));
+    }
+    // Keep default ~/.steam/steam in the search list even when not present on disk.
+    push_unique(home.join(".steam").join("steam").join(&proton_rel));
+    candidates
+}
+
 pub fn steam_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -75,18 +181,7 @@ pub fn steam_roots() -> Vec<PathBuf> {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        let home = home_dir();
-        vec![
-            home.join(".steam").join("steam"),
-            home.join(".steam").join("root"),
-            home.join(".local").join("share").join("Steam"),
-            home.join(".var")
-                .join("app")
-                .join("com.valvesoftware.Steam")
-                .join(".local")
-                .join("share")
-                .join("Steam"),
-        ]
+        linux_steam_roots_for(&home_dir())
     }
 }
 
@@ -159,11 +254,10 @@ pub fn steam_libraries() -> Vec<PathBuf> {
 }
 
 pub fn looks_like_game(path: &Path) -> bool {
-    let data = path.join("Data");
-    if !data.is_dir() {
+    let Some(data) = resolve_data_dir(path) else {
         return false;
-    }
-    if data.join("Core").is_dir() {
+    };
+    if find_path(&data, "Core").is_some_and(|p| p.is_dir()) {
         return true;
     }
     let Ok(entries) = fs::read_dir(&data) else {
@@ -236,7 +330,7 @@ pub fn find_game() -> Option<PathBuf> {
     first_confirmed(game_candidates(), |p| p.is_dir() && looks_like_game(p))
 }
 
-pub fn config_candidates_with(home: &Path) -> Vec<PathBuf> {
+pub fn config_candidates_with_libraries(home: &Path, libraries: &[PathBuf]) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(override_dir) = env::var(CONFIG_ENV) {
         if !override_dir.is_empty() {
@@ -246,6 +340,7 @@ pub fn config_candidates_with(home: &Path) -> Vec<PathBuf> {
 
     #[cfg(windows)]
     {
+        let _ = libraries;
         candidates.push(
             home.join("AppData")
                 .join("LocalLow")
@@ -256,6 +351,7 @@ pub fn config_candidates_with(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = libraries;
         let support = home.join("Library").join("Application Support");
         candidates.push(support.join("RimWorld").join("Config"));
         candidates.push(
@@ -272,37 +368,22 @@ pub fn config_candidates_with(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        candidates.push(
-            home.join(".config")
-                .join("unity3d")
-                .join("Ludeon Studios")
-                .join("RimWorld by Ludeon Studios")
-                .join("Config"),
-        );
-        candidates.push(home.join(".config").join("RimWorld").join("Config"));
-        candidates.push(
-            home.join(".steam")
-                .join("steam")
-                .join("steamapps")
-                .join("compatdata")
-                .join(APP_ID)
-                .join("pfx")
-                .join("drive_c")
-                .join("users")
-                .join("steamuser")
-                .join("AppData")
-                .join("LocalLow")
-                .join("Ludeon Studios")
-                .join("RimWorld by Ludeon Studios")
-                .join("Config"),
-        );
+        candidates.extend(linux_config_candidates(home, libraries));
     }
 
     candidates
 }
 
+pub fn config_candidates_with(home: &Path) -> Vec<PathBuf> {
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let libraries = steam_libraries_from(&linux_steam_roots_for(home));
+    #[cfg(not(all(not(windows), not(target_os = "macos"))))]
+    let libraries: Vec<PathBuf> = Vec::new();
+    config_candidates_with_libraries(home, &libraries)
+}
+
 pub fn config_candidates() -> Vec<PathBuf> {
-    config_candidates_with(&home_dir())
+    config_candidates_with_libraries(&home_dir(), &steam_libraries())
 }
 
 pub fn find_mods_config() -> Option<PathBuf> {

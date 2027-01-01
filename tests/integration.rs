@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use rimpatch::baseline;
 use rimpatch::discover::{
-    expand_mod_paths, find_sibling_dependencies_for_version, order_by_declared_rules,
-    order_by_declared_rules_for_version, read_mod, resolve_load_order,
+    discover_game_mods, expand_mod_paths, find_sibling_dependencies_for_version, game_version,
+    order_by_declared_rules, order_by_declared_rules_for_version, read_mod, resolve_load_order,
     resolve_load_order_for_version, unsatisfied_dependencies_for_version, Dependency, LoadFolder,
     Mod,
 };
-use rimpatch::engine::{build_priors, check, Report};
+use rimpatch::engine::{build_priors, check, Finding, Report};
 use rimpatch::locate;
 use rimpatch::operations::{lookup_framework_spec, parse_operation, Context};
+use rimpatch::report;
 use rimpatch::xml_dom::Document;
 use rimpatch::xmlutil::normalise_package_id;
 use rimpatch::xpath;
@@ -1176,5 +1177,437 @@ fn cli_worked_example_and_modsconfig_before_repo_resolution() {
     assert!(
         out_mods.starts_with("game version 1.7"),
         "expected game version 1.7 in mods output: {out_mods}"
+    );
+}
+
+#[test]
+fn macos_app_bundle_data_and_version_discovery() {
+    let tmp = TempDir::new().unwrap();
+    let core_defs = [(
+        "Stats.xml",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Defs>\n  <StatDef><defName>Flammability</defName></StatDef>\n</Defs>\n",
+    )];
+
+    // Standard macOS bundle layout: RimWorldMac.app/Contents/Resources/{Data,Version.txt}
+    let steam_common_rimworld = tmp.path().join("common").join("RimWorld");
+    let app_bundle = steam_common_rimworld.join("RimWorldMac.app");
+    let resources = app_bundle.join("Contents").join("Resources");
+    make_mod(
+        &resources.join("Data").join("Core"),
+        "Ludeon.RimWorld",
+        "Core",
+        &core_defs,
+        &[],
+    );
+    fs::write(resources.join("Version.txt"), "1.6.4871 rev590\n").unwrap();
+
+    // Direct --game /path/to/RimWorldMac.app
+    assert!(locate::looks_like_game(&app_bundle));
+    assert_eq!(
+        locate::resolve_data_dir(&app_bundle).as_deref(),
+        Some(resources.join("Data").as_path())
+    );
+    assert_eq!(
+        locate::resolve_version_file(&app_bundle).as_deref(),
+        Some(resources.join("Version.txt").as_path())
+    );
+    let mods_from_app = discover_game_mods(&app_bundle).unwrap();
+    assert_eq!(mods_from_app.len(), 1);
+    assert_eq!(mods_from_app[0].key(), "ludeon.rimworld");
+    assert!(mods_from_app[0].official);
+    assert_eq!(game_version(Some(&app_bundle), None, &mods_from_app), "1.6");
+
+    // Parent install dir containing nested RimWorldMac.app
+    assert!(locate::looks_like_game(&steam_common_rimworld));
+    assert_eq!(
+        locate::resolve_data_dir(&steam_common_rimworld).as_deref(),
+        Some(resources.join("Data").as_path())
+    );
+    assert_eq!(
+        locate::resolve_version_file(&steam_common_rimworld).as_deref(),
+        Some(resources.join("Version.txt").as_path())
+    );
+    let mods_from_parent = discover_game_mods(&steam_common_rimworld).unwrap();
+    assert_eq!(mods_from_parent.len(), 1);
+    assert_eq!(
+        game_version(Some(&steam_common_rimworld), None, &mods_from_parent),
+        "1.6"
+    );
+
+    // Fallback macOS bundle layout: Contents/{Data,Version.txt}
+    let alt_app = tmp.path().join("AltRimWorld.app");
+    let alt_contents = alt_app.join("Contents");
+    make_mod(
+        &alt_contents.join("Data").join("Core"),
+        "Ludeon.RimWorld",
+        "Core",
+        &core_defs,
+        &[],
+    );
+    fs::write(alt_contents.join("Version.txt"), "1.7.1000\n").unwrap();
+    assert!(locate::looks_like_game(&alt_app));
+    assert_eq!(
+        locate::resolve_data_dir(&alt_app).as_deref(),
+        Some(alt_contents.join("Data").as_path())
+    );
+    assert_eq!(
+        locate::resolve_version_file(&alt_app).as_deref(),
+        Some(alt_contents.join("Version.txt").as_path())
+    );
+    assert_eq!(game_version(Some(&alt_app), None, &[]), "1.7");
+
+    // Non-directory root Data file does not shadow Contents/Resources/Data.
+    let shadowed_app = tmp.path().join("Shadowed.app");
+    let shadowed_res = shadowed_app.join("Contents").join("Resources");
+    make_mod(
+        &shadowed_res.join("Data").join("Core"),
+        "Ludeon.RimWorld",
+        "Core",
+        &core_defs,
+        &[],
+    );
+    fs::write(shadowed_app.join("Data"), "not a directory").unwrap();
+    assert_eq!(
+        locate::resolve_data_dir(&shadowed_app).as_deref(),
+        Some(shadowed_res.join("Data").as_path())
+    );
+
+    // Invalid directory error mentions RimWorld.exe, RimWorldWin64.exe, and RimWorldMac.app.
+    let empty_dir = tmp.path().join("NotRimWorld");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let err = discover_game_mods(&empty_dir).unwrap_err().to_string();
+    assert!(err.contains("RimWorld.exe"), "unexpected error: {err}");
+    assert!(err.contains("RimWorldWin64.exe"), "unexpected error: {err}");
+    assert!(err.contains("RimWorldMac.app"), "unexpected error: {err}");
+
+    // End-to-end CLI check against RimWorldMac.app bundle.
+    let mod_dir = make_mod(
+        &tmp.path().join("MyMod"),
+        "Example.MacMod",
+        "Mac Mod",
+        &[],
+        &[(
+            "P.xml",
+            r#"<Patch><Operation Class="PatchOperationAdd"><xpath>Defs/StatDef[defName="Flammability"]</xpath><value><defaultBaseValue>0.5</defaultBaseValue></value></Operation></Patch>"#,
+        )],
+    );
+    let (code, stdout, stderr) = run_cli(
+        &[
+            "check",
+            "--game",
+            app_bundle.to_str().unwrap(),
+            "--mods",
+            mod_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let rep: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(rep["summary"]["vanillaLoaded"], true);
+    assert_eq!(rep["summary"]["findings"], 0);
+}
+
+#[test]
+fn linux_multi_library_proton_config_candidates() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let local_steam = home.join(".local").join("share").join("Steam");
+    let flatpak_steam = home
+        .join(".var")
+        .join("app")
+        .join("com.valvesoftware.Steam")
+        .join(".local")
+        .join("share")
+        .join("Steam");
+    let sd_card = tmp.path().join("run").join("media").join("mmcblk0p1");
+    fs::create_dir_all(local_steam.join("steamapps")).unwrap();
+    fs::create_dir_all(flatpak_steam.join("steamapps")).unwrap();
+    fs::create_dir_all(&sd_card).unwrap();
+
+    // libraryfolders.vdf on Flatpak Steam points to the SD card and repeats local_steam.
+    let vdf = format!(
+        "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+        sd_card.to_string_lossy().replace('\\', "\\\\"),
+        local_steam.to_string_lossy().replace('\\', "\\\\")
+    );
+    fs::write(
+        flatpak_steam.join("steamapps").join("libraryfolders.vdf"),
+        vdf,
+    )
+    .unwrap();
+
+    let roots = locate::linux_steam_roots_for(&home);
+    assert!(roots.contains(&home.join(".steam").join("steam")));
+    assert!(roots.contains(&local_steam));
+    assert!(roots.contains(&flatpak_steam));
+
+    let libs = locate::steam_libraries_from(&roots);
+    assert!(libs.contains(&local_steam));
+    assert!(libs.contains(&flatpak_steam));
+    assert!(libs.contains(&sd_card));
+
+    let mut dup_libs = libs.clone();
+    dup_libs.push(sd_card.clone());
+    let candidates = locate::linux_config_candidates(&home, &dup_libs);
+
+    let proton_tail = Path::new("steamapps")
+        .join("compatdata")
+        .join(locate::APP_ID)
+        .join("pfx")
+        .join("drive_c")
+        .join("users")
+        .join("steamuser")
+        .join("AppData")
+        .join("LocalLow")
+        .join("Ludeon Studios")
+        .join("RimWorld by Ludeon Studios")
+        .join("Config");
+
+    assert_eq!(
+        candidates[0],
+        home.join(".config")
+            .join("unity3d")
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Config")
+    );
+    assert_eq!(
+        candidates[1],
+        home.join(".config").join("RimWorld").join("Config")
+    );
+    assert!(candidates.contains(&local_steam.join(&proton_tail)));
+    assert!(candidates.contains(&flatpak_steam.join(&proton_tail)));
+    assert!(candidates.contains(&sd_card.join(&proton_tail)));
+    assert!(candidates.contains(&home.join(".steam").join("steam").join(&proton_tail)));
+
+    // Every candidate appears exactly once.
+    let unique: HashSet<&PathBuf> = candidates.iter().collect();
+    assert_eq!(unique.len(), candidates.len());
+}
+
+#[test]
+fn sarif_schema_rules_fingerprints_and_uris() {
+    assert!(report::FORMATS.contains(&"sarif"));
+
+    // Empty findings: valid SARIF 2.1.0 with 5 error rules (no warning rules when disabled)
+    // and all 5 warning rule IDs when enabled.
+    let empty_report = Report::default();
+    let empty_no_warn: serde_json::Value =
+        serde_json::from_str(&report::render_sarif(&empty_report, false)).unwrap();
+    assert_eq!(
+        empty_no_warn["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    assert_eq!(empty_no_warn["version"], "2.1.0");
+    let driver = &empty_no_warn["runs"][0]["tool"]["driver"];
+    assert_eq!(driver["name"], "rimpatch");
+    assert_eq!(driver["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        driver["informationUri"],
+        "https://github.com/Booyaka101/rimpatch"
+    );
+    let err_rule_ids: Vec<&str> = driver["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        err_rule_ids,
+        vec![
+            "no-match",
+            "bad-xpath",
+            "bad-operation",
+            "unknown-operation",
+            "parse-error"
+        ]
+    );
+    assert_eq!(empty_no_warn["runs"][0]["results"], serde_json::json!([]));
+
+    let empty_with_warn: serde_json::Value =
+        serde_json::from_str(&report::render_sarif(&empty_report, true)).unwrap();
+    let all_rule_ids: Vec<&str> = empty_with_warn["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        all_rule_ids,
+        vec![
+            "no-match",
+            "bad-xpath",
+            "bad-operation",
+            "unknown-operation",
+            "parse-error",
+            "duplicate-defname",
+            "patch-root",
+            "dead-operation",
+            "mod-metadata",
+            "missing-dependency"
+        ]
+    );
+
+    // Worked example via CLI: unresolved PatchOperationAdd at Patches/Guns.xml:14
+    let tmp = TempDir::new().unwrap();
+    let mod_dir = tmp.path().join("MyMod");
+    let padding = "\n".repeat(10);
+    let patch_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Patch>{padding}\n  <!-- target -->\n  <Operation Class=\"PatchOperationAdd\">\n    <xpath>Defs/ThingDef[defName=\"Gun_Autopistol\"]/statBases</xpath>\n    <value><Mass>1.2</Mass></value>\n  </Operation>\n</Patch>\n"
+    );
+    make_mod(
+        &mod_dir,
+        "Example.Guns",
+        "Example Guns",
+        &[(
+            "Defs.xml",
+            "<Defs><ThingDef><defName>Gun_Autopistols</defName></ThingDef></Defs>",
+        )],
+        &[("Guns.xml", &patch_xml)],
+    );
+    let (code, stdout, stderr) = run_cli(
+        &[
+            "check",
+            "--no-game",
+            "--repo",
+            "./MyMod",
+            "--format",
+            "sarif",
+        ],
+        Some(tmp.path()),
+    );
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    let sarif: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    let r = &results[0];
+    assert_eq!(r["ruleId"], "no-match");
+    assert_eq!(r["level"], "error");
+    let phys = &r["locations"][0]["physicalLocation"];
+    assert_eq!(phys["artifactLocation"]["uri"], "Patches/Guns.xml");
+    assert_eq!(phys["region"]["startLine"], 14);
+    let msg = r["message"]["text"].as_str().unwrap();
+    assert!(msg.contains("PatchOperationAdd"), "msg: {msg}");
+    assert!(msg.contains("matched 0 nodes"), "msg: {msg}");
+    assert!(
+        msg.contains("Defs/ThingDef[defName=\"Gun_Autopistol\"]/statBases"),
+        "msg: {msg}"
+    );
+    assert!(msg.contains("deepest match:"), "msg: {msg}");
+    assert!(msg.contains("did you mean: Gun_Autopistols"), "msg: {msg}");
+    assert_eq!(r["properties"]["mod"], "Example.Guns");
+    assert_eq!(r["properties"]["opClass"], "PatchOperationAdd");
+    assert_eq!(
+        r["properties"]["xpath"],
+        "Defs/ThingDef[defName=\"Gun_Autopistol\"]/statBases"
+    );
+    assert_eq!(r["properties"]["chain"], "");
+    assert_eq!(r["properties"]["skippedCount"], 0);
+    let fp1 = r["partialFingerprints"]["primaryLocationLineHash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(fp1.len(), 16);
+    assert!(fp1.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // Fingerprint is stable across line shifts (matching --baseline parity).
+    let shifted_xml = patch_xml.replace("<!-- target -->", "<!-- shift -->\n  <!-- target -->");
+    fs::write(mod_dir.join("Patches").join("Guns.xml"), shifted_xml).unwrap();
+    let (code_shift, out_shift, _) = run_cli(
+        &[
+            "check",
+            "--no-game",
+            "--repo",
+            "./MyMod",
+            "--format",
+            "sarif",
+        ],
+        Some(tmp.path()),
+    );
+    assert_eq!(code_shift, 1);
+    let sarif_shift: serde_json::Value = serde_json::from_str(&out_shift).unwrap();
+    let r_shift = &sarif_shift["runs"][0]["results"][0];
+    assert_eq!(r_shift["ruleId"], "no-match");
+    assert_eq!(
+        r_shift["locations"][0]["physicalLocation"]["region"]["startLine"],
+        15
+    );
+    assert_eq!(
+        r_shift["partialFingerprints"]["primaryLocationLineHash"],
+        fp1
+    );
+
+    // Leading ./ stripped, outside-cwd falls back to rel_path, and custom rule kinds get dynamic rule descriptors.
+    let mut custom_report = Report::default();
+    custom_report.findings.push(Finding {
+        kind: "custom-lint".to_string(),
+        severity: "error".to_string(),
+        rel_path: "./Patches\\Weird.xml".to_string(),
+        path: PathBuf::from("/completely/unrelated/path/Patches/Weird.xml"),
+        line: 0,
+        mod_id: "Example.Custom".to_string(),
+        op_class: "PatchOperationCustom".to_string(),
+        message: "custom failure".to_string(),
+        xpath: String::new(),
+        chain: String::new(),
+        diagnosis: None,
+        suggested_fix: None,
+        skipped: vec![("PatchOperationAdd".to_string(), 9)],
+        suppressed_by: String::new(),
+        related: Vec::new(),
+    });
+    custom_report.warnings.push(Finding {
+        kind: "patch-root".to_string(),
+        severity: "warning".to_string(),
+        rel_path: "Patches/BadRoot.xml".to_string(),
+        path: std::env::current_dir()
+            .unwrap()
+            .join("Patches")
+            .join("BadRoot.xml"),
+        line: 1,
+        mod_id: "Example.Custom".to_string(),
+        op_class: "Defs".to_string(),
+        message: "patch file root is <Defs>, the game expects <Patch>".to_string(),
+        xpath: String::new(),
+        chain: String::new(),
+        diagnosis: None,
+        suggested_fix: None,
+        skipped: Vec::new(),
+        suppressed_by: String::new(),
+        related: Vec::new(),
+    });
+    let custom_sarif: serde_json::Value =
+        serde_json::from_str(&report::render_sarif(&custom_report, true)).unwrap();
+    let custom_rules = custom_sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    assert!(custom_rules.iter().any(|rule| rule["id"] == "custom-lint"));
+    let custom_results = custom_sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(custom_results.len(), 2);
+    assert_eq!(
+        custom_results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "Patches/Weird.xml"
+    );
+    assert_eq!(
+        custom_results[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
+        1
+    );
+    assert_eq!(custom_results[0]["properties"]["skippedCount"], 1);
+    assert_eq!(custom_results[1]["ruleId"], "patch-root");
+    assert_eq!(custom_results[1]["level"], "warning");
+    assert_eq!(
+        custom_results[1]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "Patches/BadRoot.xml"
+    );
+    let custom_no_warn: serde_json::Value =
+        serde_json::from_str(&report::render_sarif(&custom_report, false)).unwrap();
+    assert_eq!(
+        custom_no_warn["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }

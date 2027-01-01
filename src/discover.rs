@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::errors::RimpatchError;
+use crate::locate::{resolve_data_dir, resolve_version_file};
 use crate::xml_dom::{Document, NodeId};
 use crate::xmlutil::{find_path, normalise_package_id, parse_failure, parse_file, ReadXmlError};
 
@@ -493,9 +494,9 @@ fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn discover_game_mods(game_dir: &Path) -> Result<Vec<Mod>, RimpatchError> {
-    let Some(data) = find_path(game_dir, "Data").filter(|p| p.is_dir()) else {
+    let Some(data) = resolve_data_dir(game_dir) else {
         return Err(RimpatchError::GameDataNotFound(format!(
-            "no Data folder under {}. --game should point at the RimWorld install root, the folder containing Data/ and RimWorldWin64.exe.",
+            "no Data folder under {}. --game should point at the RimWorld install root (containing Data/ with RimWorld.exe, RimWorldWin64.exe, or RimWorldMac.app).",
             game_dir.display()
         )));
     };
@@ -916,7 +917,7 @@ pub(crate) fn game_version_iter<'a>(
 ) -> String {
     let prefix_re = version_prefix_re();
     if let Some(gdir) = game_dir {
-        if let Some(vfile) = find_path(gdir, "Version.txt").filter(|p| p.is_file()) {
+        if let Some(vfile) = resolve_version_file(gdir) {
             if let Ok(bytes) = fs::read(&vfile) {
                 let raw = String::from_utf8_lossy(&bytes);
                 if let Some(cap) = prefix_re.captures(raw.trim()) {

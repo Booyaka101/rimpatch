@@ -48,6 +48,7 @@ pub enum OutputFormat {
     Text,
     Json,
     Github,
+    Sarif,
 }
 
 impl OutputFormat {
@@ -56,13 +57,14 @@ impl OutputFormat {
             Self::Text => "text",
             Self::Json => "json",
             Self::Github => "github",
+            Self::Sarif => "sarif",
         }
     }
 }
 
 #[derive(Debug, Args)]
 pub struct LoadOrderArgs {
-    /// RimWorld install root (the folder holding Data/). Found automatically if omitted.
+    /// RimWorld install root (holding Data/ or a RimWorldMac.app bundle). Found automatically if omitted.
     #[arg(long)]
     pub game: Option<PathBuf>,
 
@@ -96,7 +98,7 @@ pub struct CheckArgs {
     #[command(flatten)]
     pub load: LoadOrderArgs,
 
-    /// Output format. github emits ::error annotations.
+    /// Output format. github emits ::error annotations; sarif emits SARIF 2.1.0.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 

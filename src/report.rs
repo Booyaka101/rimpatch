@@ -4,12 +4,71 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::baseline;
 use crate::diagnose::SynthesizedFixJson;
 use crate::engine::{Finding, Report};
 use crate::xmlutil::display_path;
 
-pub const FORMATS: &[&str] = &["text", "json", "github"];
+pub const FORMATS: &[&str] = &["text", "json", "github", "sarif"];
 pub const SKIPPED_SHOWN: usize = 5;
+const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
+const INFORMATION_URI: &str = "https://github.com/Booyaka101/rimpatch";
+
+const SARIF_ERROR_RULES: &[(&str, &str, &str)] = &[
+    (
+        "no-match",
+        "NoMatch",
+        "PatchOperation XPath matched zero nodes.",
+    ),
+    (
+        "bad-xpath",
+        "BadXpath",
+        "PatchOperation XPath failed to parse.",
+    ),
+    (
+        "bad-operation",
+        "BadOperation",
+        "PatchOperation is missing required fields or attributes.",
+    ),
+    (
+        "unknown-operation",
+        "UnknownOperation",
+        "Unrecognized built-in PatchOperation class name.",
+    ),
+    (
+        "parse-error",
+        "ParseError",
+        "XML file could not be read or parsed.",
+    ),
+];
+
+const SARIF_WARNING_RULES: &[(&str, &str, &str)] = &[
+    (
+        "duplicate-defname",
+        "DuplicateDefName",
+        "Multiple active mods define the same defName.",
+    ),
+    (
+        "patch-root",
+        "PatchRoot",
+        "Patch XML root element is not <Patch>.",
+    ),
+    (
+        "dead-operation",
+        "DeadOperation",
+        "PatchOperation has no effect (for example an empty sequence).",
+    ),
+    (
+        "mod-metadata",
+        "ModMetadata",
+        "Mod About.xml or LoadFolders.xml metadata could not be read cleanly.",
+    ),
+    (
+        "missing-dependency",
+        "MissingDependency",
+        "Mod has unresolved patches while a declared modDependency is not loaded.",
+    ),
+];
 
 pub fn render(
     report: &Report,
@@ -21,6 +80,7 @@ pub fn render(
     match fmt {
         "json" => render_json(report, show_warnings),
         "github" => render_github(report, show_warnings, show_hint),
+        "sarif" => render_sarif(report, show_warnings),
         _ => render_text(report, show_warnings, color, show_hint),
     }
 }
@@ -205,7 +265,7 @@ fn escape_github(text: &str) -> String {
         .replace('\n', "%0A")
 }
 
-fn annotation(finding: &Finding, level: &str, cwd: &Path) -> String {
+fn finding_detail_parts(finding: &Finding) -> Vec<String> {
     let mut parts = vec![finding.message.clone()];
     if !finding.xpath.is_empty() {
         parts.push(format!("xpath: {}", finding.xpath));
@@ -220,7 +280,11 @@ fn annotation(finding: &Finding, level: &str, cwd: &Path) -> String {
         parts.push(skipped_line(&finding.skipped));
     }
     parts.push(format!("mod: {}", finding.mod_id));
-    let body = escape_github(&parts.join("\n"));
+    parts
+}
+
+fn annotation(finding: &Finding, level: &str, cwd: &Path) -> String {
+    let body = escape_github(&finding_detail_parts(finding).join("\n"));
     let line = finding.line.max(1);
     format!(
         "::{level} file={},line={line},title={}::{body}",
@@ -398,6 +462,241 @@ fn render_json(report: &Report, show_warnings: bool) -> String {
         },
     };
     serde_json::to_string_pretty(&payload).expect("valid JSON report")
+}
+
+#[derive(Serialize)]
+struct SarifText {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct SarifDefaultConfig {
+    level: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRule {
+    id: String,
+    name: String,
+    short_description: SarifText,
+    default_configuration: SarifDefaultConfig,
+}
+
+#[derive(Serialize)]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRegion {
+    start_line: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPhysicalLocation {
+    artifact_location: SarifArtifactLocation,
+    region: SarifRegion,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocation {
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPartialFingerprints {
+    primary_location_line_hash: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResultProperties {
+    #[serde(rename = "mod")]
+    mod_id: String,
+    op_class: String,
+    xpath: String,
+    chain: String,
+    skipped_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResult {
+    rule_id: String,
+    level: &'static str,
+    message: SarifText,
+    locations: Vec<SarifLocation>,
+    partial_fingerprints: SarifPartialFingerprints,
+    properties: SarifResultProperties,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifDriver {
+    name: &'static str,
+    version: &'static str,
+    information_uri: &'static str,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Serialize)]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Serialize)]
+struct SarifRun {
+    tool: SarifTool,
+    results: Vec<SarifResult>,
+}
+
+#[derive(Serialize)]
+struct SarifReport {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    version: &'static str,
+    runs: Vec<SarifRun>,
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn sarif_artifact_uri(finding: &Finding, cwd: &Path) -> String {
+    let raw = if finding.path.strip_prefix(cwd).is_ok() {
+        display_path(&finding.path, cwd)
+    } else if !finding.rel_path.is_empty() {
+        finding.rel_path.replace('\\', "/")
+    } else {
+        display_path(&finding.path, cwd)
+    };
+    let mut uri = raw.as_str();
+    while let Some(stripped) = uri.strip_prefix("./") {
+        uri = stripped;
+    }
+    uri.to_string()
+}
+
+fn sarif_message(finding: &Finding) -> String {
+    let details = finding_detail_parts(finding).join("\n");
+    if finding.op_class.is_empty() {
+        details
+    } else {
+        format!("{}: {details}", finding.op_class)
+    }
+}
+
+fn push_sarif_rule(
+    rules: &mut Vec<SarifRule>,
+    seen: &mut HashSet<String>,
+    id: &str,
+    name: &str,
+    description: &str,
+    level: &'static str,
+) {
+    if seen.insert(id.to_string()) {
+        rules.push(SarifRule {
+            id: id.to_string(),
+            name: name.to_string(),
+            short_description: SarifText {
+                text: description.to_string(),
+            },
+            default_configuration: SarifDefaultConfig { level },
+        });
+    }
+}
+
+fn finding_to_sarif(finding: &Finding, level: &'static str, cwd: &Path) -> SarifResult {
+    SarifResult {
+        rule_id: finding.kind.clone(),
+        level,
+        message: SarifText {
+            text: sarif_message(finding),
+        },
+        locations: vec![SarifLocation {
+            physical_location: SarifPhysicalLocation {
+                artifact_location: SarifArtifactLocation {
+                    uri: sarif_artifact_uri(finding, cwd),
+                },
+                region: SarifRegion {
+                    start_line: finding.line.max(1),
+                },
+            },
+        }],
+        partial_fingerprints: SarifPartialFingerprints {
+            primary_location_line_hash: fnv1a_64_hex(&baseline::fingerprint(finding)),
+        },
+        properties: SarifResultProperties {
+            mod_id: finding.mod_id.clone(),
+            op_class: finding.op_class.clone(),
+            xpath: finding.xpath.clone(),
+            chain: finding.chain.clone(),
+            skipped_count: finding.skipped.len(),
+        },
+    }
+}
+
+pub fn render_sarif(report: &Report, show_warnings: bool) -> String {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut rules = Vec::new();
+    let mut seen_rules = HashSet::new();
+    for &(id, name, desc) in SARIF_ERROR_RULES {
+        push_sarif_rule(&mut rules, &mut seen_rules, id, name, desc, "error");
+    }
+    if show_warnings {
+        for &(id, name, desc) in SARIF_WARNING_RULES {
+            push_sarif_rule(&mut rules, &mut seen_rules, id, name, desc, "warning");
+        }
+    }
+
+    let mut results = Vec::new();
+    let mut append = |items: &[Finding], level: &'static str| {
+        for finding in items {
+            if !seen_rules.contains(&finding.kind) {
+                let desc = format!("rimpatch {} finding.", finding.kind);
+                push_sarif_rule(
+                    &mut rules,
+                    &mut seen_rules,
+                    &finding.kind,
+                    &finding.kind,
+                    &desc,
+                    level,
+                );
+            }
+            results.push(finding_to_sarif(finding, level, &cwd));
+        }
+    };
+    append(&report.findings, "error");
+    if show_warnings {
+        append(&report.warnings, "warning");
+    }
+
+    let payload = SarifReport {
+        schema: SARIF_SCHEMA,
+        version: "2.1.0",
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "rimpatch",
+                    version: env!("CARGO_PKG_VERSION"),
+                    information_uri: INFORMATION_URI,
+                    rules,
+                },
+            },
+            results,
+        }],
+    };
+    serde_json::to_string_pretty(&payload).expect("valid SARIF report")
 }
 
 pub fn wants_color(fmt: &str, stream_isatty: bool) -> bool {
